@@ -26,3 +26,8 @@ Thumbs.db
 *.swo
 .vscode/
 .idea/
+
+# Local scratch / work directory
+work/
+
+
