@@ -31,10 +31,8 @@ class BankerState:
         ]
 
     def is_safe(self) -> tuple[bool, list[int]]:
-        """Run Banker's safety algorithm.
-
-        Returns (is_safe, safe_sequence_pids).
-        """
+        """Run Banker's safety algorithm and return (is_safe, safe_sequence)."""
+        # Lecture concept (Lecture 10-11, Ch. 7): Banker's safety algorithm (Work/Finish vectors)
         work = list(self.available)
         finish = [False] * self.num_processes
         need = self.need
@@ -61,7 +59,8 @@ _STATE: BankerState | None = None
 
 
 def load_banker_state(path: Path) -> BankerState:
-    """Parse a Banker's algorithm state file (e.g. workloads/bankers.txt)."""
+    """Parse a Banker's algorithm state file (e.g., workloads/bankers.txt)."""
+    # Lecture concept (Lecture 10-11, Ch. 7): Resource-allocation matrices (Available, Allocation, Max)
     if not path.is_file():
         raise FileNotFoundError(f"Banker's state file not found: {path}")
 
@@ -103,7 +102,8 @@ def load_banker_state(path: Path) -> BankerState:
 
 
 def format_state(state: BankerState) -> str:
-    """Format the current Banker's state and safety result for display."""
+    """Format Available, Allocation, Max, Need matrices, and SAFE/UNSAFE status."""
+    # Lecture concept (Lecture 10-11, Ch. 7): Need matrix display & safe sequence reporting
     safe, seq = state.is_safe()
     lines = [f"Available: {' '.join(map(str, state.available))}"]
     lines.append("PID  Allocation      Max             Need")
@@ -115,15 +115,16 @@ def format_state(state: BankerState) -> str:
         lines.append(f"P{i:<3} {alloc_s:<15} {max_s:<15} {need_s}")
 
     if safe:
-        seq_str = " -> ".join(f"P{pid}" for pid in seq)
-        lines.append(f"Status: SAFE ({seq_str})")
+        seq_str = ",".join(f"P{pid}" for pid in seq)
+        lines.append(f"SAFE: {seq_str}")
     else:
-        lines.append("Status: UNSAFE (no safe sequence)")
+        lines.append("UNSAFE")
     return "\n".join(lines)
 
 
 def handle_bankers(args: list[str]) -> str:
     """Load or inspect Banker's algorithm state and run the safety check."""
+    # Lecture concept (Lecture 10-11, Ch. 7): Deadlock avoidance safety-check CLI command
     global _STATE
     if not args:
         if _STATE is None:
