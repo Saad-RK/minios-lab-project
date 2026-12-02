@@ -1,4 +1,4 @@
-"""Contiguous memory allocation (First/Best/Worst Fit) and paging stubs (M4)."""
+"""Memory allocation (First/Best/Worst Fit) and virtual paging translation (M4)."""
 
 from __future__ import annotations
 
@@ -20,13 +20,17 @@ class MemoryBlock:
 
 _TOTAL_KB: int = 0
 _BLOCKS: list[MemoryBlock] = []
+_PAGE_SIZE: int = 4096
+_PAGE_TABLES: dict[int, list[int]] = {}
 
 
 def reset_state() -> None:
-    """Reset contiguous memory map."""
-    global _TOTAL_KB
+    """Reset contiguous memory map, page size, and all page tables."""
+    global _TOTAL_KB, _PAGE_SIZE
     _TOTAL_KB = 0
     _BLOCKS.clear()
+    _PAGE_SIZE = 4096
+    _PAGE_TABLES.clear()
 
 
 def _parse_pid(raw: str, *, min_value: int = 0) -> int:
@@ -177,16 +181,83 @@ def handle_free(args: list[str]) -> str:
 
 
 def handle_pagesize(args: list[str]) -> str:
-    """Get or set the virtual memory page size (stub)."""
-    return "STUB pagesize: not yet implemented."
+    """Get or set the virtual memory page size in bytes."""
+    global _PAGE_SIZE
+    if not args:
+        return f"Page size: {_PAGE_SIZE} bytes."
+    if len(args) != 1:
+        return "ERR ARGS: Usage: pagesize [bytes]"
+    try:
+        _PAGE_SIZE = _parse_int(args[0], "bytes", min_value=1)
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
+    return f"Page size set to {_PAGE_SIZE} bytes."
 
 
 def handle_pagetable(args: list[str]) -> str:
-    """Display the page table (stub)."""
-    return "STUB pagetable: not yet implemented."
+    """Define or inspect a process page table (`pagetable <pid> <f0 f1 ...>`)."""
+    # Lecture concept (Lecture 12-13, Ch. 8): Paging hardware page table mapping pages to frames
+    if not args:
+        return "ERR ARGS: Usage: pagetable <pid> <f0 f1 ...>"
+
+    try:
+        pid = _parse_pid(args[0], min_value=0)
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
+
+    if len(args) == 1:
+        table = _PAGE_TABLES.get(pid)
+        if table is None:
+            return f"ERR NOT_FOUND: No page table defined for PID {pid}."
+        mapping = ", ".join(f"{pg}->{fr}" for pg, fr in enumerate(table))
+        return f"Page table for PID {pid} ({len(table)} pages): {mapping}"
+
+    try:
+        frames = [_parse_int(tok, "frame", min_value=0) for tok in args[1:]]
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
+
+    _PAGE_TABLES[pid] = frames
+    mapping = ", ".join(f"{pg}->{fr}" for pg, fr in enumerate(frames))
+    return f"Set page table for PID {pid} ({len(frames)} pages): {mapping}"
+
+
+def translate_address(pid: int, logical_addr: int) -> str:
+    """Translate a logical address using PID's page table and current page size."""
+    # Lecture concept (Lecture 12-13, Ch. 8): Logical-to-physical address translation (page, offset, frame)
+    if logical_addr < 0:
+        raise ValueError(f"Logical address must be >= 0, got {logical_addr}.")
+
+    table = _PAGE_TABLES.get(pid)
+    if table is None:
+        raise KeyError(f"No page table defined for PID {pid}.")
+
+    page = logical_addr // _PAGE_SIZE
+    offset = logical_addr % _PAGE_SIZE
+    if page >= len(table):
+        return "INVALID: page beyond page table"
+
+    frame = table[page]
+    physical = frame * _PAGE_SIZE + offset
+    return f"PAGE={page} OFFSET={offset} FRAME={frame} PHYSICAL={physical}"
 
 
 def handle_translate(args: list[str]) -> str:
-    """Translate a virtual address to a physical address (stub)."""
-    return "STUB translate: not yet implemented."
+    """Translate a logical address to physical via `translate <pid> <logical>`."""
+    # Lecture concept (Lecture 12-13, Ch. 8): MMU address translation command handler
+    if len(args) != 2:
+        return "ERR ARGS: Usage: translate <pid> <logical>"
+
+    try:
+        pid = _parse_pid(args[0], min_value=0)
+        logical_addr = _parse_int(args[1], "logical", min_value=0)
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
+
+    try:
+        return translate_address(pid, logical_addr)
+    except KeyError as exc:
+        return f"ERR NOT_FOUND: {exc.args[0]}"
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
 
