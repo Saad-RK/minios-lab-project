@@ -7,14 +7,20 @@ import random
 import sys
 from pathlib import Path
 
-from minios.shell import run_repl, run_script
+from minios.shell import execute_tokens, run_repl, run_script
 
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line argument parser for MiniOS."""
+    # Lecture concept (Lecture 4, Ch. 3): Command-line OS shell invocation & batch execution
     parser = argparse.ArgumentParser(
         prog="minios",
         description="MiniOS Lab — CS 225 Operating Systems Simulator",
+    )
+    parser.add_argument(
+        "command",
+        nargs="*",
+        help="Optional single command to execute directly (e.g., 'probe').",
     )
     parser.add_argument(
         "--script",
@@ -32,18 +38,30 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse CLI arguments and launch either batch script mode or the REPL."""
+    """Parse CLI arguments and launch script mode, direct command, or REPL."""
+    # Lecture concept (Lecture 4, Ch. 3): Process entry point & execution modes
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.seed is not None:
         random.seed(args.seed)
 
+    if args.script is not None and args.command:
+        print("ERR ARGS: Cannot combine --script with a direct command.")
+        return 1
+
     if args.script is not None:
         return run_script(args.script)
+
+    if args.command:
+        output, _ = execute_tokens(args.command)
+        if output:
+            print(output)
+        return 1 if (output and output.startswith("ERR ")) else 0
 
     return run_repl()
 
 
 if __name__ == "__main__":
     sys.exit(main())
+
