@@ -1,4 +1,4 @@
-"""Banker's algorithm deadlock avoidance module."""
+"""Banker's algorithm deadlock avoidance module (M3)."""
 
 from __future__ import annotations
 
@@ -54,8 +54,51 @@ class BankerState:
 
         return True, sequence
 
+    def request_resources(self, pid: int, req: list[int]) -> tuple[str, BankerState]:
+        """Evaluate a resource request using Banker's resource-request algorithm."""
+        # Lecture concept (Lecture 10-11, Ch. 7): Banker's resource-request algorithm & safe-state check
+        if pid < 0 or pid >= self.num_processes:
+            raise ValueError(f"PID must be between 0 and {self.num_processes - 1}, got {pid}.")
+        if len(req) != self.num_resources:
+            raise ValueError(f"Expected {self.num_resources} resource values, got {len(req)}.")
+        if any(val < 0 for val in req):
+            raise ValueError("Request amounts must be non-negative integers.")
+
+        need_row = self.need[pid]
+        if any(req[j] > need_row[j] for j in range(self.num_resources)):
+            return "DENIED (exceeds need)", self
+        if any(req[j] > self.available[j] for j in range(self.num_resources)):
+            return "DENIED (insufficient available)", self
+
+        new_avail = [self.available[j] - req[j] for j in range(self.num_resources)]
+        new_alloc = [list(row) for row in self.allocation]
+        for j in range(self.num_resources):
+            new_alloc[pid][j] += req[j]
+
+        candidate = BankerState(
+            available=new_avail,
+            allocation=new_alloc,
+            maximum=[list(row) for row in self.maximum],
+        )
+        safe, _ = candidate.is_safe()
+        if not safe:
+            return "DENIED (unsafe state)", self
+
+        return "GRANTED", candidate
+
 
 _STATE: BankerState | None = None
+
+
+def reset_state() -> None:
+    """Clear the currently loaded Banker's state."""
+    global _STATE
+    _STATE = None
+
+
+def get_state() -> BankerState | None:
+    """Return the currently loaded BankerState, if any."""
+    return _STATE
 
 
 def load_banker_state(path: Path) -> BankerState:
@@ -94,9 +137,17 @@ def load_banker_state(path: Path) -> BankerState:
         raise ValueError("Invalid Banker's file: missing available, allocation, or matching max rows.")
 
     num_res = len(available)
-    for row in allocation + maximum:
-        if len(row) != num_res:
+    if num_res == 0 or any(v < 0 for v in available):
+        raise ValueError("Available vector must contain non-negative integers.")
+
+    for idx in range(len(allocation)):
+        if len(allocation[idx]) != num_res or len(maximum[idx]) != num_res:
             raise ValueError("Resource vector length mismatch in Banker's file.")
+        for j in range(num_res):
+            if allocation[idx][j] < 0 or maximum[idx][j] < 0:
+                raise ValueError("Allocation and Max entries must be non-negative.")
+            if allocation[idx][j] > maximum[idx][j]:
+                raise ValueError(f"Allocation exceeds Max at P{idx} resource {j}.")
 
     return BankerState(available=available, allocation=allocation, maximum=maximum)
 
@@ -145,6 +196,33 @@ def handle_bankers(args: list[str]) -> str:
     return format_state(_STATE)
 
 
+def _parse_pid_token(raw: str) -> int:
+    """Parse a PID token such as '1' or 'P1' into an integer index."""
+    cleaned = raw.strip().upper()
+    if cleaned.startswith("P") and cleaned[1:].isdigit():
+        cleaned = cleaned[1:]
+    try:
+        return int(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"Invalid PID '{raw}'.") from exc
+
+
 def handle_request(args: list[str]) -> str:
-    """Simulate a resource request using Banker's algorithm (stub)."""
-    return "STUB request: not yet implemented."
+    """Simulate a resource request using Banker's algorithm."""
+    # Lecture concept (Lecture 10-11, Ch. 7): Dynamic resource-request evaluation (grant vs. deny)
+    global _STATE
+    if _STATE is None:
+        return "ERR STATE: No Banker's state loaded. Run 'bankers <file>' first."
+
+    if len(args) < 2:
+        return "ERR ARGS: Usage: request <pid> <r1 r2 ...>"
+
+    try:
+        pid = _parse_pid_token(args[0])
+        req = [int(tok) for tok in args[1:]]
+        verdict, next_state = _STATE.request_resources(pid, req)
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
+
+    _STATE = next_state
+    return verdict
