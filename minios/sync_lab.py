@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import sys
 import threading
 import time
+from typing import Callable
 
 SUPPORTED_PROBLEMS = ("bounded-buffer", "race", "philosophers")
 BUFFER_CAPACITY = 5
@@ -35,6 +37,15 @@ class BoundedBufferResult:
     remaining_in_buffer: int
     max_observed_size: int
     min_observed_size: int
+
+
+@dataclass
+class PhilosophersResult:
+    """Summary metrics from the deadlock-free dining philosophers run."""
+
+    count: int
+    eat_counts: list[int]
+    elapsed_seconds: float
 
 
 def _emit(line: str, lock: threading.Lock, live: bool, log: list[str]) -> None:
@@ -214,6 +225,71 @@ def run_bounded_buffer(threads: int = 4, seconds: float = 1.5, live: bool = True
     )
 
 
+def run_philosophers(count: int = 5, seconds: float = 1.0, live: bool = True) -> PhilosophersResult:
+    """Run deadlock-free dining philosophers using asymmetric lock ordering."""
+    # Lecture concept (Lecture 8-9, Ch. 5): Dining philosophers deadlock prevention via resource ordering
+    if count < 2:
+        raise ValueError("philosophers requires at least 2 philosophers.")
+    if seconds <= 0:
+        raise ValueError("seconds must be > 0.")
+
+    forks = [threading.Lock() for _ in range(count)]
+    eat_counts = [0] * count
+    count_lock = threading.Lock()
+    stop_event = threading.Event()
+    log_lock = threading.Lock()
+    log: list[str] = []
+    start_ts = time.perf_counter()
+
+    def philosopher(idx: int) -> None:
+        left = idx
+        right = (idx + 1) % count
+        # Resource hierarchy: always acquire lower-numbered fork first to break circular wait.
+        first, second = (left, right) if left < right else (right, left)
+
+        while not stop_event.is_set():
+            elapsed = time.perf_counter() - start_ts
+            _emit(f"[{elapsed:5.2f}s] Philosopher-{idx} is THINKING", log_lock, live, log)
+            time.sleep(0.01)
+
+            with forks[first]:
+                with forks[second]:
+                    with count_lock:
+                        eat_counts[idx] += 1
+                        meals = eat_counts[idx]
+                    elapsed = time.perf_counter() - start_ts
+                    _emit(
+                        f"[{elapsed:5.2f}s] Philosopher-{idx} picked forks ({first},{second}) -> EATING (meal #{meals})",
+                        log_lock,
+                        live,
+                        log,
+                    )
+                    time.sleep(0.015)
+
+    threads = [threading.Thread(target=philosopher, args=(i,)) for i in range(count)]
+    for t in threads:
+        t.start()
+
+    deadline = start_ts + seconds
+    max_wait = start_ts + max(seconds, 5.0)
+    while time.perf_counter() < max_wait:
+        with count_lock:
+            everyone_ate = all(c >= 1 for c in eat_counts)
+        if time.perf_counter() >= deadline and everyone_ate:
+            break
+        time.sleep(0.02)
+
+    stop_event.set()
+    for t in threads:
+        t.join()
+
+    return PhilosophersResult(
+        count=count,
+        eat_counts=eat_counts,
+        elapsed_seconds=time.perf_counter() - start_ts,
+    )
+
+
 def _parse_int(raw: str, name: str, min_value: int) -> int:
     """Parse an integer argument with a minimum bound."""
     try:
@@ -272,6 +348,13 @@ def handle_sync(args: list[str], *, live: bool = True) -> str:
                 f"remaining={res.remaining_in_buffer}."
             )
 
-        return "STUB sync philosophers: not yet implemented."
+        count = _parse_int(args[1], "threads", 2) if len(args) >= 2 else 5
+        seconds = _parse_float(args[2], "seconds", 0.0) if len(args) == 3 else 1.0
+        res = run_philosophers(count=count, seconds=seconds, live=live)
+        meals = " ".join(f"P{i}={c}" for i, c in enumerate(res.eat_counts))
+        return (
+            f"SYNC philosophers complete ({res.count} philosophers, deadlock-free): "
+            f"{meals}."
+        )
     except ValueError as exc:
         return f"ERR ARGS: {exc}"
