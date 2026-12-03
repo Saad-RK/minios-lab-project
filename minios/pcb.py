@@ -169,15 +169,61 @@ def handle_ps(args: list[str]) -> str:
 
 
 def handle_spawn(args: list[str]) -> str:
-    """Spawn a new process into the process table (stub)."""
-    return "STUB spawn: not yet implemented."
+    """Spawn a new process into the process table."""
+    # Lecture concept (Lecture 4, Ch. 3): Dynamic process creation & PID assignment
+    global _NEXT_PID
+    if len(args) != 4:
+        return "ERR ARGS: Usage: spawn <name> <arrival> <burst> <priority>"
+
+    name = args[0].strip()
+    if not name:
+        return "ERR ARGS: Process name cannot be empty."
+
+    try:
+        arrival = _parse_nonneg_int(args[1], "arrival", min_value=0)
+        burst = _parse_nonneg_int(args[2], "burst", min_value=1)
+        priority = _parse_nonneg_int(args[3], "priority", min_value=0)
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
+
+    pid = _NEXT_PID
+    _NEXT_PID += 1
+    _PROCESS_TABLE[pid] = PCB(
+        pid=pid,
+        name=name,
+        state="READY",
+        arrival=arrival,
+        burst=burst,
+        remaining=burst,
+        priority=priority,
+    )
+    return f"Spawned PID {pid} (name={name}, arrival={arrival}, burst={burst}, priority={priority})."
 
 
 def handle_kill(args: list[str]) -> str:
-    """Terminate a process by PID (stub)."""
-    return "STUB kill: not yet implemented."
+    """Terminate a process by PID."""
+    # Lecture concept (Lecture 4, Ch. 3): Process termination & state transition to TERMINATED
+    if len(args) != 1:
+        return "ERR ARGS: Usage: kill <pid>"
+
+    try:
+        pid = _parse_nonneg_int(args[0], "pid", min_value=1)
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
+
+    proc = _PROCESS_TABLE.get(pid)
+    if proc is None:
+        return f"ERR NOT_FOUND: No process with PID {pid}."
+    if proc.state == "TERMINATED":
+        return f"ERR STATE: Process {pid} ({proc.name}) is already TERMINATED."
+
+    proc.state = "TERMINATED"
+    return f"Terminated PID {pid} ({proc.name})."
 
 
 def handle_reset(args: list[str]) -> str:
-    """Reset the simulator state and process table (stub)."""
-    return "STUB reset: not yet implemented."
+    """Reset the simulator state and process table."""
+    if args:
+        return "ERR ARGS: Usage: reset"
+    reset_process_table()
+    return "Simulator state reset."
