@@ -1,12 +1,16 @@
-"""Linux /proc parsers and probe workers for M5 validation experiment."""
+"""Linux /proc validation experiment comparing CPU-bound and I/O-bound processes (M5)."""
 
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import selectors
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 NICE_LEVELS = (0, 5, 10)
@@ -83,6 +87,27 @@ def read_proc_stat(pid: int) -> tuple[float, float]:
     return utime_ticks / clk_tck, stime_ticks / clk_tck
 
 
+def _capture_system_snapshot(out_path: Path) -> None:
+    """Capture uname -r, ps, and pstree -p output into results/system.txt."""
+    # Lecture concept (Lecture 3, 4, 7): Inspecting live Linux kernel process states and priorities
+    sections: list[str] = []
+    commands = [
+        ("uname -r", ["uname", "-r"]),
+        ("ps -eo pid,ni,pri,stat,comm", ["ps", "-eo", "pid,ni,pri,stat,comm"]),
+        ("pstree -p", ["pstree", "-p", str(os.getpid())]),
+    ]
+    for title, cmd in commands:
+        sections.append(f"=== {title} ===")
+        if shutil.which(cmd[0]) is None:
+            sections.append(f"(command '{cmd[0]}' not installed)")
+            continue
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        output = res.stdout.strip() or res.stderr.strip()
+        sections.append(output)
+
+    out_path.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
+
+
 def _spawn_worker(group: str, nice_val: int, use_taskset: bool) -> tuple[subprocess.Popen[str], float]:
     """Launch a single CPU-bound or I/O-bound child pinned to core 0."""
     code = _CPU_WORKER_CODE if group == "cpu" else _IO_WORKER_CODE
@@ -102,7 +127,150 @@ def _spawn_worker(group: str, nice_val: int, use_taskset: bool) -> tuple[subproc
     return proc, start_ts
 
 
-def handle_probe(args: list[str]) -> str:
-    """Probe host OS metrics from /proc (stub)."""
-    return "STUB probe: not yet implemented."
+def _format_probe_table(records: list[ProbeRecord], csv_path: Path, sys_path: Path) -> str:
+    """Format probe results into an aligned CLI summary table."""
+    # Lecture concept (Lecture 4, 7): Comparing CPU-bound vs. I/O-bound scheduling & context switches
+    header = (
+        f"{'PID':<7} {'GROUP':<6} {'NICE':>4} {'WALL(s)':>8} "
+        f"{'USER(s)':>8} {'SYS(s)':>7} {'VOL_CSW':>9} {'NONVOL_CSW':>11}"
+    )
+    lines = [header, "-" * len(header)]
+    for r in records:
+        lines.append(
+            f"{r.pid:<7} {r.group:<6} {r.nice:>4} {r.wall_time_s:>8.3f} "
+            f"{r.user_cpu_s:>8.3f} {r.sys_cpu_s:>7.3f} "
+            f"{r.voluntary_ctxt_switches:>9} {r.nonvoluntary_ctxt_switches:>11}"
+        )
+    lines.append(f"Saved CSV: {csv_path}")
+    lines.append(f"Saved system snapshot: {sys_path}")
+    return "\n".join(lines)
+
+
+def run_probe(results_dir: Path | None = None) -> tuple[list[ProbeRecord], Path, Path]:
+    """Execute the 6-process Linux validation experiment and write probe outputs."""
+    # Lecture concept (Lecture 3, 4, 7): Real kernel validation via taskset, nice, and /proc metrics
+    if sys.platform != "linux" or not Path("/proc").is_dir():
+        raise OSError("Linux /proc filesystem is required for probe.")
+
+    out_dir = results_dir if results_dir is not None else Path("results")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = out_dir / "probe.csv"
+    sys_path = out_dir / "system.txt"
+
+    use_taskset = shutil.which("taskset") is not None
+    children: list[tuple[str, int, subprocess.Popen[str], float]] = []
+
+    for group in ("cpu", "io"):
+        for nice_val in NICE_LEVELS:
+            proc, start_ts = _spawn_worker(group, nice_val, use_taskset)
+            children.append((group, nice_val, proc, start_ts))
+
+    # Allow children to enter active CPU/IO execution before capturing ps and pstree snapshot.
+    time.sleep(0.15)
+    _capture_system_snapshot(sys_path)
+
+    records: list[ProbeRecord] = []
+    sel = selectors.DefaultSelector()
+    pending: dict[int, tuple[int, str, int, subprocess.Popen[str], float]] = {}
+
+    for idx, (group, nice_val, proc, start_ts) in enumerate(children):
+        assert proc.stdout is not None
+        sel.register(proc.stdout, selectors.EVENT_READ, data=idx)
+        pending[idx] = (idx, group, nice_val, proc, start_ts)
+
+    ordered_results: list[tuple[int, ProbeRecord]] = []
+    try:
+        while pending:
+            for key, _ in sel.select():
+                idx = key.data
+                _, group, nice_val, proc, start_ts = pending.pop(idx)
+                sel.unregister(key.fileobj)
+                assert proc.stdout is not None and proc.stdin is not None and proc.stderr is not None
+                line = proc.stdout.readline().strip()
+                wall_time = time.perf_counter() - start_ts
+
+                if not line.startswith("DONE"):
+                    stderr_text = proc.stderr.read()
+                    proc.kill()
+                    proc.stdout.close()
+                    proc.stderr.close()
+                    proc.stdin.close()
+                    proc.wait()
+                    raise RuntimeError(f"Probe worker ({group}, nice={nice_val}) failed: {stderr_text}")
+
+                vol_csw, nonvol_csw = read_proc_status(proc.pid)
+                user_s, sys_s = read_proc_stat(proc.pid)
+
+                proc.stdin.write("q")
+                proc.stdin.flush()
+                proc.stdin.close()
+                proc.stdout.close()
+                proc.stderr.close()
+                proc.wait(timeout=5)
+
+                ordered_results.append(
+                    (
+                        idx,
+                        ProbeRecord(
+                            pid=proc.pid,
+                            group=group,
+                            nice=nice_val,
+                            wall_time_s=wall_time,
+                            user_cpu_s=user_s,
+                            sys_cpu_s=sys_s,
+                            voluntary_ctxt_switches=vol_csw,
+                            nonvoluntary_ctxt_switches=nonvol_csw,
+                        ),
+                    )
+                )
+    finally:
+        sel.close()
+
+    records = [rec for _, rec in sorted(ordered_results, key=lambda pair: pair[0])]
+
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "pid",
+                "group",
+                "nice",
+                "wall_time_s",
+                "user_cpu_s",
+                "sys_cpu_s",
+                "voluntary_ctxt_switches",
+                "nonvoluntary_ctxt_switches",
+            ]
+        )
+        for rec in records:
+            writer.writerow(
+                [
+                    rec.pid,
+                    rec.group,
+                    rec.nice,
+                    f"{rec.wall_time_s:.4f}",
+                    f"{rec.user_cpu_s:.4f}",
+                    f"{rec.sys_cpu_s:.4f}",
+                    rec.voluntary_ctxt_switches,
+                    rec.nonvoluntary_ctxt_switches,
+                ]
+            )
+
+    return records, csv_path, sys_path
+
+
+def handle_probe(args: list[str], *, results_dir: Path | None = None) -> str:
+    """Run the Ubuntu kernel validation experiment (`probe`)."""
+    # Lecture concept (Lecture 3, 4, 7): Host OS kernel probe CLI command
+    if args:
+        return "ERR ARGS: Usage: probe"
+
+    try:
+        records, csv_path, sys_path = run_probe(results_dir=results_dir)
+    except OSError as exc:
+        return f"ERR IO: {exc}"
+    except RuntimeError as exc:
+        return f"ERR RUNTIME: {exc}"
+
+    return _format_probe_table(records, csv_path, sys_path)
 

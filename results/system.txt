@@ -1,0 +1,27 @@
+=== uname -r ===
+
+7.0.0-44-generic
+
+=== ps -eo pid,ni,pri,stat,comm ===
+
+PID  NI PRI STAT COMMAND
+      1   0  19 Sl   exe
+     17   0  19 Ss+  bash
+     72   0  19 S+   python3
+     73   0  19 R+   python3
+     74   0  19 R+   python3
+     75   0  19 R+   python3
+     76   0  19 R+   python3
+     77   0  19 R+   python3
+     78   0  19 R+   python3
+     80   0  19 R+   ps
+
+=== pstree -p ===
+
+python3(72)-+-pstree(81)
+            |-python3(73)
+            |-python3(74)
+            |-python3(75)
+            |-python3(76)
+            |-python3(77)
+            `-python3(78)
