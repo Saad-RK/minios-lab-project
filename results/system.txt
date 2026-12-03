@@ -7,21 +7,21 @@
 PID  NI PRI STAT COMMAND
       1   0  19 Sl   exe
      17   0  19 Ss+  bash
-     72   0  19 S+   python3
-     73   0  19 R+   python3
-     74   0  19 R+   python3
-     75   0  19 R+   python3
-     76   0  19 R+   python3
-     77   0  19 R+   python3
-     78   0  19 R+   python3
-     80   0  19 R+   ps
+     19   0  19 S+   python3
+     20   0  19 R+   python3
+     21   5  14 RN+  python3
+     22  10   9 RN+  python3
+     23   0  19 R+   python3
+     24   0  19 R+   python3
+     25   0  19 R+   python3
+     27   0  19 R+   ps
 
 === pstree -p ===
 
-python3(72)-+-pstree(81)
-            |-python3(73)
-            |-python3(74)
-            |-python3(75)
-            |-python3(76)
-            |-python3(77)
-            `-python3(78)
+python3(19)-+-pstree(28)
+            |-python3(20)
+            |-python3(21)
+            |-python3(22)
+            |-python3(23)
+            |-python3(24)
+            `-python3(25)
