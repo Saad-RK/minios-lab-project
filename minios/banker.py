@@ -1,4 +1,4 @@
-"""Banker's algorithm deadlock avoidance module (M3)."""
+"""Banker's algorithm deadlock avoidance and deadlock detection module (M3 Core + Stretch)."""
 
 from __future__ import annotations
 
@@ -53,6 +53,40 @@ class BankerState:
                 return False, []
 
         return True, sequence
+
+    def detect_deadlock(self) -> tuple[list[int], dict[int, list[int]]]:
+        """Run deadlock detection and construct a process wait-for graph (Stretch)."""
+        # Lecture concept (Lecture 10-11, Ch. 7): Deadlock detection & wait-for graph construction
+        work = list(self.available)
+        request = self.need
+        finish = [all(self.allocation[i][j] == 0 for j in range(self.num_resources)) for i in range(self.num_processes)]
+
+        progressed = True
+        while progressed:
+            progressed = False
+            for i in range(self.num_processes):
+                if finish[i]:
+                    continue
+                if all(request[i][j] <= work[j] for j in range(self.num_resources)):
+                    for j in range(self.num_resources):
+                        work[j] += self.allocation[i][j]
+                    finish[i] = True
+                    progressed = True
+
+        deadlocked = [i for i, done in enumerate(finish) if not done]
+
+        # Build wait-for graph: Pi -> Pk if Pi needs > work of resource j held by Pk.
+        wait_for: dict[int, list[int]] = {i: [] for i in range(self.num_processes)}
+        for i in deadlocked:
+            targets: set[int] = set()
+            for j in range(self.num_resources):
+                if request[i][j] > work[j]:
+                    for k in range(self.num_processes):
+                        if k != i and self.allocation[k][j] > 0:
+                            targets.add(k)
+            wait_for[i] = sorted(targets)
+
+        return deadlocked, wait_for
 
     def request_resources(self, pid: int, req: list[int]) -> tuple[str, BankerState]:
         """Evaluate a resource request using Banker's resource-request algorithm."""
@@ -226,3 +260,34 @@ def handle_request(args: list[str]) -> str:
 
     _STATE = next_state
     return verdict
+
+
+def handle_detect(args: list[str]) -> str:
+    """Run deadlock detection and print deadlocked processes plus wait-for graph (Stretch)."""
+    # Lecture concept (Lecture 10-11, Ch. 7): Deadlock detection & wait-for graph reporting
+    if len(args) > 1:
+        return "ERR ARGS: Usage: detect [file]"
+
+    state = _STATE
+    if len(args) == 1:
+        try:
+            state = load_banker_state(Path(args[0]))
+        except FileNotFoundError as exc:
+            return f"ERR IO: {exc}"
+        except ValueError as exc:
+            return f"ERR ARGS: {exc}"
+
+    if state is None:
+        return "ERR STATE: No Banker's state loaded. Run 'bankers <file>' or 'detect <file>'."
+
+    deadlocked, wait_for = state.detect_deadlock()
+    if not deadlocked:
+        return "NO DEADLOCK: all processes can finish."
+
+    dl_names = ", ".join(f"P{p}" for p in deadlocked)
+    lines = [f"DEADLOCKED: {dl_names}", "Wait-For Graph:"]
+    for src in deadlocked:
+        targets = ", ".join(f"P{t}" for t in wait_for.get(src, [])) or "(none)"
+        lines.append(f"  P{src} -> {targets}")
+    return "\n".join(lines)
+

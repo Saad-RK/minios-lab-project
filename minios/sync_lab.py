@@ -1,15 +1,13 @@
-"""Multithreaded synchronization lab using real OS threads and locks/semaphores (M2)."""
+"""Multithreaded synchronization lab (M2 Core + Readers-Writers & Deadlock Detection Stretch)."""
 
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-import sys
 import threading
 import time
-from typing import Callable
 
-SUPPORTED_PROBLEMS = ("bounded-buffer", "race", "philosophers")
+SUPPORTED_PROBLEMS = ("bounded-buffer", "race", "philosophers", "readers-writers")
 BUFFER_CAPACITY = 5
 RACE_ITERATIONS = 1_000_000
 
@@ -41,11 +39,24 @@ class BoundedBufferResult:
 
 @dataclass
 class PhilosophersResult:
-    """Summary metrics from the deadlock-free dining philosophers run."""
+    """Summary metrics from the dining philosophers run."""
 
     count: int
     eat_counts: list[int]
     elapsed_seconds: float
+    deadlock_detected: bool = False
+    wait_for_cycle: list[str] | None = None
+
+
+@dataclass
+class ReadersWritersResult:
+    """Summary metrics from writer-priority readers-writers synchronization."""
+
+    readers: int
+    writers: int
+    reads: int
+    writes: int
+    max_concurrent_readers: int
 
 
 def _emit(line: str, lock: threading.Lock, live: bool, log: list[str]) -> None:
@@ -66,7 +77,6 @@ def run_race(threads: int = 2, live: bool = True) -> RaceResult:
     log: list[str] = []
     expected = threads * RACE_ITERATIONS
 
-    # Phase 1: Unprotected read-modify-write across threads (exposes lost updates).
     barrier1 = threading.Barrier(threads)
     unlocked_counter = 0
 
@@ -76,7 +86,7 @@ def run_race(threads: int = 2, live: bool = True) -> RaceResult:
         for i in range(RACE_ITERATIONS):
             tmp = unlocked_counter
             if (i & 4095) == 0:
-                time.sleep(0)  # Yield between load and store to model OS preemption
+                time.sleep(0)
             unlocked_counter = tmp + 1
 
     workers = [threading.Thread(target=unsafe_worker) for _ in range(threads)]
@@ -93,7 +103,6 @@ def run_race(threads: int = 2, live: bool = True) -> RaceResult:
         log,
     )
 
-    # Phase 2: Identical read-modify-write protected by a real threading.Lock mutex.
     mutex = threading.Lock()
     barrier2 = threading.Barrier(threads)
     locked_counter = 0
@@ -135,7 +144,7 @@ def run_bounded_buffer(threads: int = 4, seconds: float = 1.5, live: bool = True
     """Run producers and consumers over a 5-slot buffer using a mutex and two semaphores."""
     # Lecture concept (Lecture 8-9, Ch. 5): Bounded-buffer problem with mutex + empty/full semaphores
     if threads < 2:
-        raise ValueError("bounded-buffer requires at least 2 threads (at least 1 producer and 1 consumer).")
+        raise ValueError("bounded-buffer requires at least 2 threads.")
     if seconds <= 0:
         raise ValueError("seconds must be > 0.")
 
@@ -210,7 +219,6 @@ def run_bounded_buffer(threads: int = 4, seconds: float = 1.5, live: bool = True
 
     time.sleep(seconds)
     stop_event.set()
-
     for t in prod_threads + cons_threads:
         t.join()
 
@@ -225,9 +233,37 @@ def run_bounded_buffer(threads: int = 4, seconds: float = 1.5, live: bool = True
     )
 
 
-def run_philosophers(count: int = 5, seconds: float = 1.0, live: bool = True) -> PhilosophersResult:
-    """Run deadlock-free dining philosophers using asymmetric lock ordering."""
-    # Lecture concept (Lecture 8-9, Ch. 5): Dining philosophers deadlock prevention via resource ordering
+def _find_wait_for_cycle(waiting_for: dict[int, int], holder_of: dict[int, int], n: int) -> list[str]:
+    """Trace a cycle in the philosopher -> fork -> holder wait-for graph."""
+    visited: dict[int, int] = {}
+    for start in range(n):
+        if start not in waiting_for:
+            continue
+        path: list[int] = []
+        pos: dict[int, int] = {}
+        curr: int | None = start
+        while curr is not None and curr not in visited:
+            if curr in pos:
+                cycle = path[pos[curr] :] + [curr]
+                return [f"P{p}" for p in cycle]
+            pos[curr] = len(path)
+            path.append(curr)
+            fork_needed = waiting_for.get(curr)
+            curr = holder_of.get(fork_needed) if fork_needed is not None else None
+        for node in path:
+            visited[node] = 1
+    return []
+
+
+def run_philosophers(
+    count: int = 5,
+    seconds: float = 1.0,
+    live: bool = True,
+    *,
+    deadlock: bool = False,
+) -> PhilosophersResult:
+    """Run dining philosophers (deadlock-free by default, or --deadlock with watchdog)."""
+    # Lecture concept (Lecture 8-9, Ch. 5): Dining philosophers deadlock prevention vs. cycle detection
     if count < 2:
         raise ValueError("philosophers requires at least 2 philosophers.")
     if seconds <= 0:
@@ -241,17 +277,67 @@ def run_philosophers(count: int = 5, seconds: float = 1.0, live: bool = True) ->
     log: list[str] = []
     start_ts = time.perf_counter()
 
+    if deadlock:
+        barrier = threading.Barrier(count)
+        holder_of: dict[int, int] = {}
+        waiting_for: dict[int, int] = {}
+        graph_lock = threading.Lock()
+
+        def deadlocking_philosopher(idx: int) -> None:
+            left = idx
+            right = (idx + 1) % count
+            forks[left].acquire()
+            with graph_lock:
+                holder_of[left] = idx
+            _emit(f"[deadlock-demo] Philosopher-{idx} acquired left fork {left}", log_lock, live, log)
+            barrier.wait()
+            with graph_lock:
+                waiting_for[idx] = right
+            _emit(f"[deadlock-demo] Philosopher-{idx} waiting for right fork {right}...", log_lock, live, log)
+            # Watchdog releases deadlock safely after timeout via timed acquire loop.
+            while not stop_event.is_set():
+                if forks[right].acquire(timeout=0.05):
+                    forks[right].release()
+                    break
+            forks[left].release()
+
+        threads = [threading.Thread(target=deadlocking_philosopher, args=(i,)) for i in range(count)]
+        for t in threads:
+            t.start()
+
+        # Timeout watchdog checks whether all philosophers are stuck in a wait-for cycle.
+        cycle: list[str] = []
+        deadline = time.perf_counter() + min(seconds, 0.5)
+        while time.perf_counter() < deadline:
+            with graph_lock:
+                if len(waiting_for) == count:
+                    cycle = _find_wait_for_cycle(waiting_for, holder_of, count)
+                    if cycle:
+                        break
+            time.sleep(0.02)
+
+        stop_event.set()
+        for t in threads:
+            t.join()
+
+        if cycle:
+            _emit(f"[WATCHDOG] Deadlock cycle detected: {' -> '.join(cycle)}", log_lock, live, log)
+        return PhilosophersResult(
+            count=count,
+            eat_counts=eat_counts,
+            elapsed_seconds=time.perf_counter() - start_ts,
+            deadlock_detected=bool(cycle),
+            wait_for_cycle=cycle,
+        )
+
     def philosopher(idx: int) -> None:
         left = idx
         right = (idx + 1) % count
-        # Resource hierarchy: always acquire lower-numbered fork first to break circular wait.
         first, second = (left, right) if left < right else (right, left)
-
         while not stop_event.is_set():
             elapsed = time.perf_counter() - start_ts
             _emit(f"[{elapsed:5.2f}s] Philosopher-{idx} is THINKING", log_lock, live, log)
             time.sleep(0.01)
-
             with forks[first]:
                 with forks[second]:
                     with count_lock:
@@ -283,10 +369,98 @@ def run_philosophers(count: int = 5, seconds: float = 1.0, live: bool = True) ->
     for t in threads:
         t.join()
 
-    return PhilosophersResult(
-        count=count,
-        eat_counts=eat_counts,
-        elapsed_seconds=time.perf_counter() - start_ts,
+    return PhilosophersResult(count=count, eat_counts=eat_counts, elapsed_seconds=time.perf_counter() - start_ts)
+
+
+def run_readers_writers(threads: int = 5, seconds: float = 0.8, live: bool = True) -> ReadersWritersResult:
+    """Run Readers-Writers with writer priority using Locks and Semaphores (Stretch)."""
+    # Lecture concept (Lecture 8-9, Ch. 5): Second Readers-Writers problem (writer priority)
+    if threads < 2:
+        raise ValueError("readers-writers requires at least 2 threads.")
+    if seconds <= 0:
+        raise ValueError("seconds must be > 0.")
+
+    n_writers = max(1, threads // 3)
+    n_readers = threads - n_writers
+
+    read_try = threading.Semaphore(1)
+    resource = threading.Semaphore(1)
+    rmutex = threading.Lock()
+    wmutex = threading.Lock()
+    read_count = 0
+    write_count = 0
+    active_readers = 0
+    max_readers = 0
+    total_reads = 0
+    total_writes = 0
+    shared_value = 0
+
+    stop_event = threading.Event()
+    log_lock = threading.Lock()
+    log: list[str] = []
+    start_ts = time.perf_counter()
+
+    def reader(rid: int) -> None:
+        nonlocal read_count, active_readers, max_readers, total_reads
+        while not stop_event.is_set():
+            read_try.acquire()
+            with rmutex:
+                read_count += 1
+                if read_count == 1:
+                    resource.acquire()
+                active_readers += 1
+                max_readers = max(max_readers, active_readers)
+            read_try.release()
+
+            val = shared_value
+            total_reads += 1
+            elapsed = time.perf_counter() - start_ts
+            _emit(f"[{elapsed:5.2f}s] Reader-{rid} read value={val}", log_lock, live, log)
+            time.sleep(0.02)
+
+            with rmutex:
+                active_readers -= 1
+                read_count -= 1
+                if read_count == 0:
+                    resource.release()
+            time.sleep(0.02)
+
+    def writer(wid: int) -> None:
+        nonlocal write_count, shared_value, total_writes
+        while not stop_event.is_set():
+            with wmutex:
+                write_count += 1
+                if write_count == 1:
+                    read_try.acquire()
+            resource.acquire()
+            shared_value += 1
+            total_writes += 1
+            elapsed = time.perf_counter() - start_ts
+            _emit(f"[{elapsed:5.2f}s] Writer-{wid} wrote value={shared_value}", log_lock, live, log)
+            time.sleep(0.025)
+            resource.release()
+            with wmutex:
+                write_count -= 1
+                if write_count == 0:
+                    read_try.release()
+            time.sleep(0.03)
+
+    all_threads = [threading.Thread(target=reader, args=(i + 1,)) for i in range(n_readers)] + [
+        threading.Thread(target=writer, args=(i + 1,)) for i in range(n_writers)
+    ]
+    for t in all_threads:
+        t.start()
+    time.sleep(seconds)
+    stop_event.set()
+    for t in all_threads:
+        t.join()
+
+    return ReadersWritersResult(
+        readers=n_readers,
+        writers=n_writers,
+        reads=total_reads,
+        writes=total_writes,
+        max_concurrent_readers=max_readers,
     )
 
 
@@ -313,23 +487,22 @@ def _parse_float(raw: str, name: str, min_value: float) -> float:
 
 
 def handle_sync(args: list[str], *, live: bool = True) -> str:
-    """Dispatch `sync <problem> [threads] [seconds]` synchronization experiments."""
+    """Dispatch `sync <problem> [threads] [seconds] [--deadlock]` experiments."""
     # Lecture concept (Lecture 8-9, Ch. 5): Multithreaded concurrency lab command handler
-    if not args or len(args) > 3:
-        return "ERR ARGS: Usage: sync <bounded-buffer|race|philosophers> [threads] [seconds]"
+    deadlock_flag = "--deadlock" in [a.lower() for a in args]
+    positional = [a for a in args if a.lower() != "--deadlock"]
+    if not positional or len(positional) > 3:
+        return "ERR ARGS: Usage: sync <bounded-buffer|race|philosophers|readers-writers> [threads] [seconds] [--deadlock]"
 
-    problem = args[0].lower()
+    problem = positional[0].lower()
     if problem not in SUPPORTED_PROBLEMS:
-        return (
-            f"ERR ARGS: Unknown sync problem '{args[0]}'. "
-            f"Choose: {', '.join(SUPPORTED_PROBLEMS)}."
-        )
+        return f"ERR ARGS: Unknown sync problem '{positional[0]}'. Choose: {', '.join(SUPPORTED_PROBLEMS)}."
 
     try:
         if problem == "race":
-            threads = _parse_int(args[1], "threads", 2) if len(args) >= 2 else 2
-            if len(args) == 3:
-                _parse_float(args[2], "seconds", 0.0)
+            threads = _parse_int(positional[1], "threads", 2) if len(positional) >= 2 else 2
+            if len(positional) == 3:
+                _parse_float(positional[2], "seconds", 0.0)
             res = run_race(threads=threads, live=live)
             return (
                 f"SYNC race complete: threads={res.threads}, "
@@ -338,8 +511,8 @@ def handle_sync(args: list[str], *, live: bool = True) -> str:
             )
 
         if problem == "bounded-buffer":
-            threads = _parse_int(args[1], "threads", 2) if len(args) >= 2 else 4
-            seconds = _parse_float(args[2], "seconds", 0.0) if len(args) == 3 else 1.5
+            threads = _parse_int(positional[1], "threads", 2) if len(positional) >= 2 else 4
+            seconds = _parse_float(positional[2], "seconds", 0.0) if len(positional) == 3 else 1.5
             res = run_bounded_buffer(threads=threads, seconds=seconds, live=live)
             return (
                 f"SYNC bounded-buffer complete: capacity={BUFFER_CAPACITY}, "
@@ -348,13 +521,24 @@ def handle_sync(args: list[str], *, live: bool = True) -> str:
                 f"remaining={res.remaining_in_buffer}."
             )
 
-        count = _parse_int(args[1], "threads", 2) if len(args) >= 2 else 5
-        seconds = _parse_float(args[2], "seconds", 0.0) if len(args) == 3 else 1.0
-        res = run_philosophers(count=count, seconds=seconds, live=live)
+        if problem == "readers-writers":
+            threads = _parse_int(positional[1], "threads", 2) if len(positional) >= 2 else 5
+            seconds = _parse_float(positional[2], "seconds", 0.0) if len(positional) == 3 else 0.8
+            res = run_readers_writers(threads=threads, seconds=seconds, live=live)
+            return (
+                f"SYNC readers-writers (writer priority) complete: "
+                f"readers={res.readers}, writers={res.writers}, "
+                f"reads={res.reads}, writes={res.writes}."
+            )
+
+        count = _parse_int(positional[1], "threads", 2) if len(positional) >= 2 else 5
+        seconds = _parse_float(positional[2], "seconds", 0.0) if len(positional) == 3 else 1.0
+        res = run_philosophers(count=count, seconds=seconds, live=live, deadlock=deadlock_flag)
+        if deadlock_flag:
+            cycle_str = " -> ".join(res.wait_for_cycle or [])
+            return f"DEADLOCK DETECTED: wait-for cycle {cycle_str}"
         meals = " ".join(f"P{i}={c}" for i, c in enumerate(res.eat_counts))
-        return (
-            f"SYNC philosophers complete ({res.count} philosophers, deadlock-free): "
-            f"{meals}."
-        )
+        return f"SYNC philosophers complete ({res.count} philosophers, deadlock-free): {meals}."
     except ValueError as exc:
         return f"ERR ARGS: {exc}"
+
