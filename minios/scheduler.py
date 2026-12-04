@@ -1,13 +1,15 @@
-"""Tick-driven CPU scheduling simulator (M1: FCFS, SJF, SRTF, RR, Priority)."""
+"""Tick-driven CPU scheduler (Core + MLFQ, preemptive priority, aging, fairness, --animate)."""
 
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import time
 
-from minios.pcb import PCB, get_process_table
+from minios.pcb import PCB, get_process_table, record_transition
 
-SUPPORTED_ALGOS = ("fcfs", "sjf", "srtf", "rr", "priority")
+CORE_ALGOS = ("fcfs", "sjf", "srtf", "rr", "priority")
+SUPPORTED_ALGOS = (*CORE_ALGOS, "mlfq")
 
 
 @dataclass
@@ -45,6 +47,8 @@ class ScheduleResult:
     cpu_util: float
     throughput: float
     switches: int
+    max_wt: int = 0
+    jains_fairness: float = 1.0
 
 
 def _clone_runnable(processes: list[PCB]) -> list[PCB]:
@@ -64,26 +68,15 @@ def _clone_runnable(processes: list[PCB]) -> list[PCB]:
     ]
 
 
-def _pick_next_index(algo: str, ready: deque[PCB]) -> int:
-    """Select the next ready process index according to the scheduling policy."""
-    if algo == "fcfs":
-        return min(range(len(ready)), key=lambda i: (ready[i].arrival, ready[i].pid))
-    if algo in ("sjf", "srtf"):
-        return min(range(len(ready)), key=lambda i: (ready[i].remaining or 0, ready[i].arrival, ready[i].pid))
-    if algo == "priority":
-        return min(range(len(ready)), key=lambda i: (ready[i].priority, ready[i].arrival, ready[i].pid))
-    return 0
-
-
-def _should_preempt(algo: str, running: PCB, ready: deque[PCB], slice_used: int, quantum: int | None) -> bool:
-    """Check whether the currently running process should yield at the current tick."""
-    if algo == "rr" and quantum is not None and slice_used >= quantum:
-        return True
-    if algo == "srtf" and ready:
-        best_rem = min(p.remaining or 0 for p in ready)
-        if best_rem < (running.remaining or 0):
-            return True
-    return False
+def _jains_index(values: list[float]) -> float:
+    """Compute Jain's fairness index in [0, 1] for non-negative waiting times."""
+    if not values:
+        return 1.0
+    # Shift by +1 so zero waiting times remain well-defined and equal waiting times yield 1.0.
+    shifted = [v + 1.0 for v in values]
+    total = sum(shifted)
+    sq_sum = sum(x * x for x in shifted)
+    return (total * total) / (len(shifted) * sq_sum) if sq_sum > 0 else 1.0
 
 
 def _record_tick(segments: list[GanttSegment], tick: int, label: str) -> None:
@@ -103,8 +96,8 @@ def _summarize(
     busy_time: int,
     switches: int,
 ) -> ScheduleResult:
-    """Compute per-process CT/TAT/WT/RT and overall averages."""
-    # Lecture concept (Lecture 7, Ch. 6): CPU scheduling performance metrics (TAT, WT, RT, utilization)
+    """Compute per-process CT/TAT/WT/RT, averages, and fairness metrics."""
+    # Lecture concept (Lecture 7, Ch. 6): CPU scheduling performance & fairness metrics
     rows: list[ProcessMetrics] = []
     for proc in sorted(completed, key=lambda p: p.pid):
         ct = proc.finish if proc.finish is not None else 0
@@ -123,7 +116,8 @@ def _summarize(
         )
 
     n = len(rows)
-    avg_wt = sum(r.waiting for r in rows) / n
+    wts = [float(r.waiting) for r in rows]
+    avg_wt = sum(wts) / n
     avg_tat = sum(r.turnaround for r in rows) / n
     avg_rt = sum(r.response for r in rows) / n
     cpu_util = (busy_time / total_time * 100.0) if total_time > 0 else 0.0
@@ -140,12 +134,103 @@ def _summarize(
         cpu_util=cpu_util,
         throughput=throughput,
         switches=switches,
+        max_wt=max(r.waiting for r in rows),
+        jains_fairness=_jains_index(wts),
     )
 
 
-def run_schedule(processes: list[PCB], algo: str, quantum: int | None = None) -> ScheduleResult:
+def _run_mlfq(pool: list[PCB]) -> ScheduleResult:
+    """Run a 3-queue Multilevel Feedback Queue (quanta 4, 8, FCFS) with demotion."""
+    # Lecture concept (Lecture 7, Ch. 6): Multilevel Feedback Queue (MLFQ) scheduling with demotion
+    pending = sorted(pool, key=lambda p: (p.arrival, p.pid))
+    next_idx = 0
+    queues: list[deque[PCB]] = [deque(), deque(), deque()]
+    quanta = (4, 8, None)
+    level_of: dict[int, int] = {p.pid: 0 for p in pool}
+    completed: list[PCB] = []
+    segments: list[GanttSegment] = []
+
+    running: PCB | None = None
+    running_lvl = 0
+    slice_used = 0
+    last_pid: int | None = None
+    switches = 0
+    busy_time = 0
+    tick = 0
+
+    while len(completed) < len(pool):
+        demoted: tuple[PCB, int] | None = None
+        if running is not None:
+            if (running.remaining or 0) <= 0:
+                running.finish = tick
+                completed.append(running)
+                running = None
+                slice_used = 0
+            else:
+                q_limit = quanta[running_lvl]
+                if q_limit is not None and slice_used >= q_limit:
+                    next_lvl = min(2, running_lvl + 1)
+                    level_of[running.pid] = next_lvl
+                    demoted = (running, next_lvl)
+                    running = None
+                    slice_used = 0
+
+        while next_idx < len(pending) and pending[next_idx].arrival <= tick:
+            arriving = pending[next_idx]
+            level_of[arriving.pid] = 0
+            queues[0].append(arriving)
+            next_idx += 1
+
+        if demoted is not None:
+            queues[demoted[1]].append(demoted[0])
+
+        # Preempt lower-level running job if a higher-priority queue became non-empty.
+        if running is not None:
+            higher = next((lvl for lvl in range(running_lvl) if queues[lvl]), None)
+            if higher is not None:
+                queues[running_lvl].append(running)
+                running = None
+                slice_used = 0
+
+        if running is None:
+            for lvl in range(3):
+                if queues[lvl]:
+                    running = queues[lvl].popleft()
+                    running_lvl = lvl
+                    if running.first_run is None:
+                        running.first_run = tick
+                    if last_pid is not None and last_pid != running.pid:
+                        switches += 1
+                    last_pid = running.pid
+                    slice_used = 0
+                    break
+
+        if len(completed) == len(pool):
+            break
+
+        if running is not None:
+            _record_tick(segments, tick, running.name)
+            running.remaining = (running.remaining or 0) - 1
+            slice_used += 1
+            busy_time += 1
+        else:
+            _record_tick(segments, tick, "IDLE")
+        tick += 1
+
+    return _summarize("mlfq", None, segments, completed, tick, busy_time, switches)
+
+
+def run_schedule(
+    processes: list[PCB],
+    algo: str,
+    quantum: int | None = None,
+    *,
+    preempt: bool = False,
+    aging: bool = False,
+    aging_interval: int = 5,
+) -> ScheduleResult:
     """Run a discrete integer-tick CPU scheduling simulation on the given PCBs."""
-    # Lecture concept (Lecture 7, Ch. 6): Tick-driven discrete CPU scheduling & ready-queue dispatch
+    # Lecture concept (Lecture 7, Ch. 6): Tick-driven CPU scheduling, preemption & aging
     algo = algo.lower()
     if algo not in SUPPORTED_ALGOS:
         raise ValueError(f"Unknown scheduling algorithm '{algo}'.")
@@ -156,9 +241,13 @@ def run_schedule(processes: list[PCB], algo: str, quantum: int | None = None) ->
     if not pool:
         raise ValueError("No runnable processes available.")
 
+    if algo == "mlfq":
+        return _run_mlfq(pool)
+
     pending = sorted(pool, key=lambda p: (p.arrival, p.pid))
     next_idx = 0
     ready: deque[PCB] = deque()
+    wait_ticks: dict[int, int] = {p.pid: 0 for p in pool}
     completed: list[PCB] = []
     segments: list[GanttSegment] = []
 
@@ -170,7 +259,6 @@ def run_schedule(processes: list[PCB], algo: str, quantum: int | None = None) ->
     tick = 0
 
     while len(completed) < len(pool):
-        # 1. Check completion from the tick that just ended; hold RR/SRTF preemption until arrivals enqueue (C5).
         preempted: PCB | None = None
         if running is not None:
             if (running.remaining or 0) <= 0:
@@ -179,13 +267,12 @@ def run_schedule(processes: list[PCB], algo: str, quantum: int | None = None) ->
                 completed.append(running)
                 running = None
                 slice_used = 0
-            elif _should_preempt(algo, running, ready, slice_used, quantum):
+            elif algo == "rr" and quantum is not None and slice_used >= quantum:
                 running.state = "READY"
                 preempted = running
                 running = None
                 slice_used = 0
 
-        # 2. Enqueue processes arriving at `tick` ordered by PID before any preempted process (C5).
         while next_idx < len(pending) and pending[next_idx].arrival <= tick:
             arriving = pending[next_idx]
             arriving.state = "READY"
@@ -195,18 +282,40 @@ def run_schedule(processes: list[PCB], algo: str, quantum: int | None = None) ->
         if preempted is not None:
             ready.append(preempted)
 
-        # 3. Re-check SRTF in case a newly arrived process at `tick` is shorter than `running`.
-        if running is not None and algo == "srtf" and ready:
-            best_rem = min(p.remaining or 0 for p in ready)
-            if best_rem < (running.remaining or 0):
+        # Aging for priority scheduling: boost priority of starving ready jobs every `aging_interval` ticks.
+        if algo == "priority" and aging and ready:
+            for proc in ready:
+                if wait_ticks[proc.pid] > 0 and wait_ticks[proc.pid] % aging_interval == 0:
+                    proc.priority = max(0, proc.priority - 1)
+
+        if running is not None and ready:
+            if algo == "srtf" and min(p.remaining or 0 for p in ready) < (running.remaining or 0):
+                running.state = "READY"
+                ready.append(running)
+                running = None
+                slice_used = 0
+            elif algo == "priority" and preempt and min(p.priority for p in ready) < running.priority:
                 running.state = "READY"
                 ready.append(running)
                 running = None
                 slice_used = 0
 
-        # 4. Dispatch if CPU is idle and ready queue is non-empty.
         if running is None and ready:
-            chosen_idx = _pick_next_index(algo, ready)
+            if algo == "fcfs":
+                chosen_idx = min(range(len(ready)), key=lambda i: (ready[i].arrival, ready[i].pid))
+            elif algo in ("sjf", "srtf"):
+                chosen_idx = min(
+                    range(len(ready)),
+                    key=lambda i: (ready[i].remaining or 0, ready[i].arrival, ready[i].pid),
+                )
+            elif algo == "priority":
+                chosen_idx = min(
+                    range(len(ready)),
+                    key=lambda i: (ready[i].priority, ready[i].arrival, ready[i].pid),
+                )
+            else:
+                chosen_idx = 0
+
             if chosen_idx != 0:
                 ready.rotate(-chosen_idx)
             running = ready.popleft()
@@ -221,7 +330,9 @@ def run_schedule(processes: list[PCB], algo: str, quantum: int | None = None) ->
         if len(completed) == len(pool):
             break
 
-        # 5. Advance simulation by 1 integer tick (C2: no time.sleep).
+        for proc in ready:
+            wait_ticks[proc.pid] += 1
+
         if running is not None:
             _record_tick(segments, tick, running.name)
             running.remaining = (running.remaining or 0) - 1
@@ -235,7 +346,7 @@ def run_schedule(processes: list[PCB], algo: str, quantum: int | None = None) ->
     return _summarize(algo, quantum, segments, completed, tick, busy_time, switches)
 
 
-def format_schedule(result: ScheduleResult) -> str:
+def format_schedule(result: ScheduleResult, *, include_fairness: bool = False) -> str:
     """Format ScheduleResult into the exact CLI output specified in the manual."""
     # Lecture concept (Lecture 7, Ch. 6): Gantt chart & per-process scheduling table formatting
     gantt = " ".join(f"[{seg.start}-{seg.label}-{seg.end}]" for seg in result.segments)
@@ -250,38 +361,68 @@ def format_schedule(result: ScheduleResult) -> str:
         f"THROUGHPUT={result.throughput:.2f} "
         f"SWITCHES={result.switches}"
     )
+    if include_fairness:
+        lines.append(f"MAX_WT={result.max_wt} JAINS_FAIRNESS={result.jains_fairness:.4f}")
     return "\n".join(lines)
 
 
-def handle_sched(args: list[str]) -> str:
-    """Run CPU scheduling simulation on the current process table."""
-    # Lecture concept (Lecture 7, Ch. 6): Dispatcher shell interface for CPU scheduling policies
-    if not args:
-        return "ERR ARGS: Usage: sched <fcfs|sjf|srtf|rr|priority> [quantum]"
+def _animate_gantt(result: ScheduleResult, delay: float = 0.08) -> None:
+    """Draw the Gantt chart live in the terminal segment-by-segment (Bonus)."""
+    print("LIVE GANTT: ", end="", flush=True)
+    for seg in result.segments:
+        token = f"[{seg.start}-{seg.label}-{seg.end}] "
+        print(token, end="", flush=True)
+        time.sleep(delay)
+    print(flush=True)
 
-    algo = args[0].lower()
+
+def handle_sched(args: list[str]) -> str:
+    """Run CPU scheduling simulation (`sched <algo> [quantum] [--preempt] [--aging] [--fairness] [--animate]`)."""
+    # Lecture concept (Lecture 7, Ch. 6): Scheduler command parser supporting core & stretch flags
+    if not args:
+        return "ERR ARGS: Usage: sched <fcfs|sjf|srtf|rr|priority|mlfq> [quantum] [--preempt] [--aging] [--fairness] [--animate]"
+
+    flags = {tok.lower() for tok in args if tok.startswith("--")}
+    valid_flags = {"--preempt", "--aging", "--fairness", "--animate"}
+    unknown_flags = flags - valid_flags
+    if unknown_flags:
+        return f"ERR ARGS: Unknown flag(s): {', '.join(sorted(unknown_flags))}."
+
+    positional = [tok for tok in args if not tok.startswith("--")]
+    if not positional:
+        return "ERR ARGS: Missing algorithm name."
+
+    algo = positional[0].lower()
     if algo not in SUPPORTED_ALGOS:
-        return (
-            f"ERR ARGS: Unknown algorithm '{args[0]}'. "
-            f"Supported: {', '.join(SUPPORTED_ALGOS)}."
-        )
+        return f"ERR ARGS: Unknown algorithm '{positional[0]}'. Supported: {', '.join(SUPPORTED_ALGOS)}."
 
     quantum: int | None = None
     if algo == "rr":
-        if len(args) != 2:
+        if len(positional) != 2:
             return "ERR ARGS: Usage: sched rr <quantum>"
         try:
-            quantum = int(args[1])
+            quantum = int(positional[1])
         except ValueError:
-            return f"ERR ARGS: Quantum must be a positive integer, got '{args[1]}'."
+            return f"ERR ARGS: Quantum must be a positive integer, got '{positional[1]}'."
         if quantum < 1:
             return f"ERR ARGS: Quantum must be >= 1, got {quantum}."
-    elif len(args) != 1:
+    elif len(positional) != 1:
         return f"ERR ARGS: Usage: sched {algo}"
 
     processes = get_process_table()
-    if not any(p.state != "TERMINATED" for p in processes):
+    runnable = [p for p in processes if p.state != "TERMINATED"]
+    if not runnable:
         return "ERR STATE: No runnable processes loaded. Use 'load <file>' or 'spawn ...' first."
 
-    result = run_schedule(processes, algo, quantum=quantum)
-    return format_schedule(result)
+    result = run_schedule(
+        processes,
+        algo,
+        quantum=quantum,
+        preempt="--preempt" in flags,
+        aging="--aging" in flags,
+    )
+    record_transition(runnable[0].pid, runnable[0].name, "READY", "TERMINATED", f"scheduled via {algo}")
+    if "--animate" in flags:
+        _animate_gantt(result)
+    return format_schedule(result, include_fairness="--fairness" in flags)
+

@@ -1,4 +1,4 @@
-"""Process Control Block (PCB) and process table management (M0)."""
+"""Process Control Block (PCB), process table, fork tree, and state log (M0 Core + Stretch)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ class PCB:
     priority: int = 0
     first_run: int | None = None
     finish: int | None = None
+    ppid: int | None = None
 
     def __post_init__(self) -> None:
         if self.remaining is None:
@@ -33,6 +34,18 @@ class PCB:
 
 _PROCESS_TABLE: dict[int, PCB] = {}
 _NEXT_PID: int = 1
+_TRANSITION_LOG: list[str] = []
+
+
+def record_transition(pid: int, name: str, old_state: str, new_state: str, note: str = "") -> None:
+    """Append a state transition entry to the process transition log."""
+    suffix = f" ({note})" if note else ""
+    _TRANSITION_LOG.append(f"PID {pid} ({name}): {old_state} -> {new_state}{suffix}")
+
+
+def get_transition_log() -> list[str]:
+    """Return a copy of the state-transition log."""
+    return list(_TRANSITION_LOG)
 
 
 def get_process_table() -> list[PCB]:
@@ -41,9 +54,10 @@ def get_process_table() -> list[PCB]:
 
 
 def reset_process_table() -> None:
-    """Clear all PCBs and reset the PID allocator."""
+    """Clear all PCBs, transition log, and reset the PID allocator."""
     global _NEXT_PID
     _PROCESS_TABLE.clear()
+    _TRANSITION_LOG.clear()
     _NEXT_PID = 1
 
 
@@ -136,6 +150,34 @@ def format_process_table(processes: list[PCB]) -> str:
     return "\n".join(lines)
 
 
+def format_process_tree(processes: list[PCB]) -> str:
+    """Format processes as an indented parent-child hierarchy tree."""
+    # Lecture concept (Lecture 4, Ch. 3): Process hierarchy tree created by fork()
+    if not processes:
+        return "Process table is empty."
+
+    by_pid = {p.pid: p for p in processes}
+    children: dict[int | None, list[PCB]] = {}
+    for proc in processes:
+        parent_key = proc.ppid if proc.ppid in by_pid else None
+        children.setdefault(parent_key, []).append(proc)
+
+    lines = ["Process Tree:"]
+
+    def walk(node: PCB, prefix: str, is_last: bool) -> None:
+        branch = "`-- " if is_last else "|-- "
+        lines.append(f"{prefix}{branch}PID {node.pid} ({node.name}) [{node.state}, prio={node.priority}]")
+        kids = sorted(children.get(node.pid, []), key=lambda p: p.pid)
+        child_prefix = prefix + ("    " if is_last else "|   ")
+        for idx, kid in enumerate(kids):
+            walk(kid, child_prefix, idx == len(kids) - 1)
+
+    roots = sorted(children.get(None, []), key=lambda p: p.pid)
+    for idx, root in enumerate(roots):
+        walk(root, "", idx == len(roots) - 1)
+    return "\n".join(lines)
+
+
 def handle_load(args: list[str]) -> str:
     """Load processes from a workload CSV file into the process table."""
     # Lecture concept (Lecture 4, Ch. 3): Admitting batch jobs into the process table
@@ -154,18 +196,22 @@ def handle_load(args: list[str]) -> str:
         return f"ERR FORMAT: {exc}"
 
     _PROCESS_TABLE.clear()
+    _TRANSITION_LOG.clear()
     for proc in processes:
         _PROCESS_TABLE[proc.pid] = proc
+        record_transition(proc.pid, proc.name, "NEW", "READY", f"loaded from {path.name}")
     _NEXT_PID = max(_PROCESS_TABLE) + 1
 
     return f"Loaded {len(processes)} processes from {path}."
 
 
 def handle_ps(args: list[str]) -> str:
-    """Display the current process table."""
-    if args:
-        return "ERR ARGS: Usage: ps"
-    return format_process_table(get_process_table())
+    """Display the current process table or tree (`ps [--tree]`)."""
+    if not args:
+        return format_process_table(get_process_table())
+    if args == ["--tree"]:
+        return format_process_tree(get_process_table())
+    return "ERR ARGS: Usage: ps [--tree]"
 
 
 def handle_spawn(args: list[str]) -> str:
@@ -197,7 +243,43 @@ def handle_spawn(args: list[str]) -> str:
         remaining=burst,
         priority=priority,
     )
+    record_transition(pid, name, "NEW", "READY", "spawned")
     return f"Spawned PID {pid} (name={name}, arrival={arrival}, burst={burst}, priority={priority})."
+
+
+def handle_fork(args: list[str]) -> str:
+    """Create a child process duplicating an existing parent PCB (`fork <pid>`)."""
+    # Lecture concept (Lecture 4, Ch. 3): UNIX fork() parent-child process creation
+    global _NEXT_PID
+    if len(args) != 1:
+        return "ERR ARGS: Usage: fork <pid>"
+
+    try:
+        ppid = _parse_nonneg_int(args[0], "pid", min_value=1)
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
+
+    parent = _PROCESS_TABLE.get(ppid)
+    if parent is None:
+        return f"ERR NOT_FOUND: Parent PID {ppid} not found."
+    if parent.state == "TERMINATED":
+        return f"ERR STATE: Cannot fork from TERMINATED PID {ppid}."
+
+    child_pid = _NEXT_PID
+    _NEXT_PID += 1
+    child = PCB(
+        pid=child_pid,
+        name=f"{parent.name}_c{child_pid}",
+        state="READY",
+        arrival=parent.arrival,
+        burst=parent.burst,
+        remaining=parent.burst,
+        priority=parent.priority,
+        ppid=ppid,
+    )
+    _PROCESS_TABLE[child_pid] = child
+    record_transition(child_pid, child.name, "NEW", "READY", f"forked from PID {ppid}")
+    return f"Forked child PID {child_pid} ({child.name}) from parent PID {ppid}."
 
 
 def handle_kill(args: list[str]) -> str:
@@ -217,8 +299,19 @@ def handle_kill(args: list[str]) -> str:
     if proc.state == "TERMINATED":
         return f"ERR STATE: Process {pid} ({proc.name}) is already TERMINATED."
 
+    old_state = proc.state
     proc.state = "TERMINATED"
+    record_transition(pid, proc.name, old_state, "TERMINATED", "killed")
     return f"Terminated PID {pid} ({proc.name})."
+
+
+def handle_log(args: list[str]) -> str:
+    """Display recorded process state transitions (`log`)."""
+    if args:
+        return "ERR ARGS: Usage: log"
+    if not _TRANSITION_LOG:
+        return "State-transition log is empty."
+    return "\n".join(_TRANSITION_LOG)
 
 
 def handle_reset(args: list[str]) -> str:
@@ -227,3 +320,4 @@ def handle_reset(args: list[str]) -> str:
         return "ERR ARGS: Usage: reset"
     reset_process_table()
     return "Simulator state reset."
+
