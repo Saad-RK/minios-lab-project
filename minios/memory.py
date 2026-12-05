@@ -1,7 +1,8 @@
-"""Memory allocation (First/Best/Worst Fit) and virtual paging translation (M4)."""
+"""Memory allocation, paging, 4-entry LRU TLB, and page replacement (M4 Core + Stretch)."""
 
 from __future__ import annotations
 
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 
 
@@ -23,14 +24,24 @@ _BLOCKS: list[MemoryBlock] = []
 _PAGE_SIZE: int = 4096
 _PAGE_TABLES: dict[int, list[int]] = {}
 
+TLB_CAPACITY = 4
+TLB_TIME_NS = 10
+MEMORY_TIME_NS = 100
+_TLB: OrderedDict[tuple[int, int], int] = OrderedDict()
+_TLB_HITS: int = 0
+_TLB_MISSES: int = 0
+
 
 def reset_state() -> None:
-    """Reset contiguous memory map, page size, and all page tables."""
-    global _TOTAL_KB, _PAGE_SIZE
+    """Reset contiguous memory map, page size, page tables, and TLB state."""
+    global _TOTAL_KB, _PAGE_SIZE, _TLB_HITS, _TLB_MISSES
     _TOTAL_KB = 0
     _BLOCKS.clear()
     _PAGE_SIZE = 4096
     _PAGE_TABLES.clear()
+    _TLB.clear()
+    _TLB_HITS = 0
+    _TLB_MISSES = 0
 
 
 def _parse_pid(raw: str, *, min_value: int = 0) -> int:
@@ -218,13 +229,17 @@ def handle_pagetable(args: list[str]) -> str:
         return f"ERR ARGS: {exc}"
 
     _PAGE_TABLES[pid] = frames
+    # Invalidate cached TLB entries for this PID whenever its page table changes.
+    for key in [k for k in _TLB if k[0] == pid]:
+        del _TLB[key]
     mapping = ", ".join(f"{pg}->{fr}" for pg, fr in enumerate(frames))
     return f"Set page table for PID {pid} ({len(frames)} pages): {mapping}"
 
 
 def translate_address(pid: int, logical_addr: int) -> str:
-    """Translate a logical address using PID's page table and current page size."""
-    # Lecture concept (Lecture 12-13, Ch. 8): Logical-to-physical address translation (page, offset, frame)
+    """Translate a logical address using PID's page table and update the 4-entry LRU TLB."""
+    # Lecture concept (Lecture 12-13, Ch. 8): Logical-to-physical translation & 4-entry LRU TLB lookup
+    global _TLB_HITS, _TLB_MISSES
     if logical_addr < 0:
         raise ValueError(f"Logical address must be >= 0, got {logical_addr}.")
 
@@ -237,7 +252,18 @@ def translate_address(pid: int, logical_addr: int) -> str:
     if page >= len(table):
         return "INVALID: page beyond page table"
 
-    frame = table[page]
+    key = (pid, page)
+    if key in _TLB:
+        _TLB_HITS += 1
+        _TLB.move_to_end(key)
+        frame = _TLB[key]
+    else:
+        _TLB_MISSES += 1
+        frame = table[page]
+        if len(_TLB) >= TLB_CAPACITY:
+            _TLB.popitem(last=False)
+        _TLB[key] = frame
+
     physical = frame * _PAGE_SIZE + offset
     return f"PAGE={page} OFFSET={offset} FRAME={frame} PHYSICAL={physical}"
 
@@ -260,4 +286,98 @@ def handle_translate(args: list[str]) -> str:
         return f"ERR NOT_FOUND: {exc.args[0]}"
     except ValueError as exc:
         return f"ERR ARGS: {exc}"
+
+
+def handle_tlb(args: list[str]) -> str:
+    """Show 4-entry LRU TLB statistics and Effective Access Time, or reset (`tlb [reset]`)."""
+    # Lecture concept (Lecture 12-13, Ch. 8): TLB hit ratio & Effective Access Time (EAT)
+    global _TLB_HITS, _TLB_MISSES
+    if args == ["reset"]:
+        _TLB.clear()
+        _TLB_HITS = 0
+        _TLB_MISSES = 0
+        return "TLB cleared."
+    if args:
+        return "ERR ARGS: Usage: tlb [reset]"
+
+    total = _TLB_HITS + _TLB_MISSES
+    hit_ratio = (_TLB_HITS / total) if total > 0 else 0.0
+    # Hit: TLB + Memory = 110 ns; Miss: TLB + PageTable + Memory = 210 ns.
+    eat = hit_ratio * (TLB_TIME_NS + MEMORY_TIME_NS) + (1.0 - hit_ratio) * (TLB_TIME_NS + 2 * MEMORY_TIME_NS)
+    entries = ", ".join(f"(P{pid},pg={pg})->fr={fr}" for (pid, pg), fr in _TLB.items()) or "(empty)"
+    return (
+        f"TLB (LRU, cap={TLB_CAPACITY}): hits={_TLB_HITS} misses={_TLB_MISSES} "
+        f"hit_ratio={hit_ratio * 100:.2f}% EAT={eat:.2f} ns\n"
+        f"Entries (MRU last): {entries}"
+    )
+
+
+def simulate_page_replacement(algo: str, frames: int, refs: list[int]) -> int:
+    """Count page faults for FIFO, LRU, or OPT page replacement (Stretch)."""
+    # Lecture concept (Lecture 12-13, Ch. 9): Page replacement algorithms (FIFO, LRU, Optimal)
+    algo = algo.lower()
+    if algo not in ("fifo", "lru", "opt"):
+        raise ValueError(f"Unknown page replacement algorithm '{algo}'.")
+    if frames < 1:
+        raise ValueError("frames must be >= 1.")
+
+    faults = 0
+    if algo == "fifo":
+        queue: deque[int] = deque()
+        resident: set[int] = set()
+        for page in refs:
+            if page in resident:
+                continue
+            faults += 1
+            if len(queue) == frames:
+                resident.remove(queue.popleft())
+            queue.append(page)
+            resident.add(page)
+        return faults
+
+    if algo == "lru":
+        cache: OrderedDict[int, None] = OrderedDict()
+        for page in refs:
+            if page in cache:
+                cache.move_to_end(page)
+                continue
+            faults += 1
+            if len(cache) == frames:
+                cache.popitem(last=False)
+            cache[page] = None
+        return faults
+
+    resident_opt: list[int] = []
+    for idx, page in enumerate(refs):
+        if page in resident_opt:
+            continue
+        faults += 1
+        if len(resident_opt) < frames:
+            resident_opt.append(page)
+            continue
+        # Evict the resident page whose next use is farthest in the future (or never).
+        future = refs[idx + 1 :]
+        victim = max(
+            resident_opt,
+            key=lambda pg: future.index(pg) if pg in future else float("inf"),
+        )
+        resident_opt[resident_opt.index(victim)] = page
+    return faults
+
+
+def handle_pagerep(args: list[str]) -> str:
+    """Run page replacement fault count (`pagerep <fifo|lru|opt> <frames> <r0 r1 ...>`)."""
+    # Lecture concept (Lecture 12-13, Ch. 9): Page fault comparison & Belady's anomaly demo
+    if len(args) < 3:
+        return "ERR ARGS: Usage: pagerep <fifo|lru|opt> <frames> <ref_string...>"
+
+    algo = args[0].lower()
+    try:
+        frames = _parse_int(args[1], "frames", min_value=1)
+        refs = [_parse_int(tok, "page", min_value=0) for tok in args[2:]]
+        faults = simulate_page_replacement(algo, frames, refs)
+    except ValueError as exc:
+        return f"ERR ARGS: {exc}"
+
+    return f"PAGEREPLACEMENT algo={algo.upper()} frames={frames} refs={len(refs)} faults={faults}"
 
