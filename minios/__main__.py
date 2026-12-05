@@ -35,21 +35,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional random seed for deterministic runs.",
     )
     parser.add_argument(
-        "--ui",
+        "--tui",
         action="store_true",
-        help="Launch the optional local Web UI dashboard (stdlib http.server).",
+        help="Launch the terminal-only instruction-driven interactive app (no web server).",
+    )
+    parser.add_argument(
+        "--web",
+        action="store_true",
+        help="Launch the standalone Web UI server (opens in browser).",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=8765,
-        help="Port for --ui mode (default: 8765).",
+        help="Port for the Web UI server (default: 8765).",
     )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse CLI arguments and launch script mode, Web UI, direct command, or REPL."""
+    """Parse CLI arguments and launch script mode, Web UI, TUI, direct command, or default hybrid mode."""
     # Lecture concept (Lecture 4, Ch. 3): Process entry point & execution modes
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -57,10 +62,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.seed is not None:
         random.seed(args.seed)
 
-    if args.ui:
+    if args.web:
         from minios.webui import serve_ui
 
         return serve_ui(port=args.port)
+
+    if args.tui:
+        from minios.tui import run_tui
+
+        return run_tui(show_startup=True)
 
     if args.script is not None and args.command:
         print("ERR ARGS: Cannot combine --script with a direct command.")
@@ -75,9 +85,13 @@ def main(argv: list[str] | None = None) -> int:
             print(output)
         return 1 if (output and output.startswith("ERR ")) else 0
 
-    return run_repl()
+    return run_repl(web_port=args.port)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nExiting MiniOS.")
+        sys.exit(0)
 

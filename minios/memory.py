@@ -105,12 +105,32 @@ def format_memory_map() -> str:
     return "\n".join(lines)
 
 
+def format_visual_memory_bar(width: int = 56) -> str:
+    """Render a proportional ASCII bar of contiguous RAM blocks and holes."""
+    # Lecture concept (Lecture 12-13, Ch. 8): Visual physical memory map & fragmentation bar
+    if _TOTAL_KB <= 0 or not _BLOCKS:
+        return "ERR STATE: Memory not initialized. Run 'mem init <KB>' first."
+
+    parts: list[str] = []
+    for blk in _BLOCKS:
+        cols = max(3, round(blk.size / _TOTAL_KB * width))
+        tag = f"FREE:{blk.size}K" if blk.pid is None else f"P{blk.pid}:{blk.size}K"
+        fill = "░" if blk.pid is None else "█"
+        inner = tag.center(cols, fill) if len(tag) <= cols else tag[:cols]
+        parts.append(inner)
+    bar = "[" + "|".join(parts) + "]"
+    return f"RAM Bar: {bar}\n{format_memory_map()}"
+
+
 def handle_mem(args: list[str]) -> str:
-    """Inspect memory map or initialize memory with `mem init <KB>`."""
+    """Inspect memory map (`mem [--visual]`) or initialize memory (`mem init <KB>`)."""
     # Lecture concept (Lecture 12-13, Ch. 8): Contiguous physical memory initialization
     global _TOTAL_KB
     if not args:
         return format_memory_map()
+
+    if args == ["--visual"]:
+        return format_visual_memory_bar()
 
     if len(args) == 2 and args[0].lower() == "init":
         try:
@@ -121,7 +141,7 @@ def handle_mem(args: list[str]) -> str:
         _BLOCKS[:] = [MemoryBlock(start=0, size=size_kb, pid=None)]
         return f"Initialized memory: {size_kb} KB."
 
-    return "ERR ARGS: Usage: mem [init <KB>]"
+    return "ERR ARGS: Usage: mem [--visual | init <KB>]"
 
 
 def handle_malloc(args: list[str]) -> str:

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import shlex
 import sys
+import threading
 from pathlib import Path
 from typing import Callable
 
 from minios import banker, bench, memory, pcb, probe, scheduler, sync_lab
 
+EXEC_LOCK = threading.RLock()
 PROMPT = "minios> "
 BANNER = (
     "MiniOS Lab v0.1.0 — CS 225 Operating Systems Simulator\n"
@@ -65,13 +67,32 @@ def _handle_reset(args: list[str]) -> str:
     return result
 
 
-def _handle_ui(args: list[str]) -> str:
-    """Launch the optional stdlib Web UI (`ui [port]`)."""
+def _handle_tui(args: list[str]) -> str:
+    """Launch the instruction-driven interactive terminal menu (`tui`)."""
+    from minios.tui import run_tui
+
+    if args:
+        return "ERR ARGS: Usage: tui"
+    run_tui(show_startup=False)
+    return "Returned from MiniOS TUI."
+
+
+def _handle_guide(args: list[str]) -> str:
+    """Show step-by-step instructions for every MiniOS module (`guide`)."""
+    from minios.tui import format_guide
+
+    if args:
+        return "ERR ARGS: Usage: guide"
+    return format_guide()
+
+
+def _handle_web(args: list[str]) -> str:
+    """Launch the local stdlib Web UI server (`web [port]`)."""
     from minios.webui import serve_ui
 
     port = 8765
     if len(args) > 1:
-        return "ERR ARGS: Usage: ui [port]"
+        return "ERR ARGS: Usage: web [port]"
     if args:
         try:
             port = int(args[0])
@@ -113,7 +134,9 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "pagerep": "Simulate page replacement (FIFO, LRU, OPT).",
     "probe": "Probe host OS metrics from /proc.",
     "bench": "Run benchmarks and export results/bench.csv.",
-    "ui": "Start optional local Web UI dashboard.",
+    "guide": "Show step-by-step instructions for all modules.",
+    "tui": "Open the interactive instruction-driven terminal menu.",
+    "web": "Open the local stdlib Web UI server.",
 }
 
 COMMAND_USAGE: dict[str, str] = {
@@ -131,7 +154,7 @@ COMMAND_USAGE: dict[str, str] = {
     "bankers": "bankers <file>",
     "request": "request <pid> <r1 r2 ...>",
     "detect": "detect [file]",
-    "mem": "mem [init <KB>]",
+    "mem": "mem [--visual | init <KB>]",
     "malloc": "malloc <pid> <KB> <first|best|worst>",
     "free": "free <pid>",
     "pagesize": "pagesize [bytes]",
@@ -141,7 +164,9 @@ COMMAND_USAGE: dict[str, str] = {
     "pagerep": "pagerep <fifo|lru|opt> <frames> <r0 r1 ...>",
     "probe": "probe",
     "bench": "bench [num_seeds]",
-    "ui": "ui [port]",
+    "guide": "guide",
+    "tui": "tui",
+    "web": "web [port]",
 }
 
 COMMANDS: dict[str, CommandHandler] = {
@@ -169,7 +194,9 @@ COMMANDS: dict[str, CommandHandler] = {
     "pagerep": _optional_handler(memory, "handle_pagerep", "STUB pagerep: not yet implemented."),
     "probe": probe.handle_probe,
     "bench": bench.handle_bench,
-    "ui": _handle_ui,
+    "guide": _handle_guide,
+    "tui": _handle_tui,
+    "web": _handle_web,
 }
 
 
@@ -214,15 +241,21 @@ def execute_line(line: str) -> tuple[str | None, bool]:
     return execute_tokens(tokens)
 
 
-def run_repl() -> int:
-    """Run the interactive MiniOS REPL loop."""
+def run_repl(*, show_banner: bool = True, with_web: bool = True, web_port: int = 8765) -> int:
+    """Run MiniOS interactively (Web UI + silver terminal app on TTY, plain REPL otherwise)."""
     # Lecture concept (Lecture 4, Ch. 3): Interactive shell read-eval-print loop
+    if sys.stdin.isatty() and sys.stdout.isatty() and show_banner:
+        from minios.tui import run_app
+
+        return run_app(show_startup=True, with_web=with_web, web_port=web_port)
+
     if sys.stdin.isatty():
         try:
             import readline  # noqa: F401
         except ImportError:
             pass
-        print(BANNER)
+        if show_banner:
+            print(BANNER)
 
     while True:
         try:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import sys
 import time
 
 from minios.pcb import PCB, get_process_table, record_transition
@@ -366,12 +367,42 @@ def format_schedule(result: ScheduleResult, *, include_fairness: bool = False) -
     return "\n".join(lines)
 
 
-def _animate_gantt(result: ScheduleResult, delay: float = 0.08) -> None:
-    """Draw the Gantt chart live in the terminal segment-by-segment (Bonus)."""
-    print("LIVE GANTT: ", end="", flush=True)
+def _animate_gantt(result: ScheduleResult, delay: float = 0.06) -> None:
+    """Draw the Gantt chart live in the terminal tick-by-tick (Bonus)."""
+    # Lecture concept (Lecture 7, Ch. 6): Live terminal visualization of CPU scheduling timeline
+    total_ticks = result.segments[-1].end if result.segments else 0
+    if total_ticks <= 0:
+        return
+
+    is_tty = sys.stdout.isatty()
+    colors = ("\033[96m", "\033[92m", "\033[93m", "\033[95m", "\033[94m", "\033[91m")
+    reset = "\033[0m"
+    bar_width = min(44, max(20, total_ticks))
+
+    # Build per-tick label array so the bar grows smoothly at every discrete tick.
+    timeline: list[str] = []
     for seg in result.segments:
-        token = f"[{seg.start}-{seg.label}-{seg.end}] "
-        print(token, end="", flush=True)
+        timeline.extend([seg.label] * (seg.end - seg.start))
+
+    if not is_tty:
+        tokens = " ".join(f"[{s.start}-{s.label}-{s.end}]" for s in result.segments)
+        print(f"LIVE GANTT: {tokens}", flush=True)
+        return
+
+    for cur_tick in range(1, total_ticks + 1):
+        filled = max(1, round(cur_tick / total_ticks * bar_width))
+        chunks: list[str] = []
+        for pos in range(filled):
+            tick_idx = min(total_ticks - 1, int(pos * total_ticks / bar_width))
+            lbl = timeline[tick_idx]
+            if lbl == "IDLE":
+                chunks.append("\033[90m░\033[0m")
+            else:
+                col = colors[sum(ord(ch) for ch in lbl) % len(colors)]
+                chunks.append(f"{col}█{reset}")
+        bar = "".join(chunks) + ("·" * (bar_width - filled))
+        active = timeline[cur_tick - 1]
+        print(f"\rLIVE GANTT [{bar}] t={cur_tick:>2}/{total_ticks} CPU={active:<6}", end="", flush=True)
         time.sleep(delay)
     print(flush=True)
 
