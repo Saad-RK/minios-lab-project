@@ -89,7 +89,7 @@ python3 -m unittest discover -s tests -v
 
 ## Known Limitations
 
-- `probe` reads Linux `/proc` files (`/proc/stat`, `/proc/<pid>/stat`, `/proc/<pid>/status`) and requires a Linux host environment.
+- `probe` reads Linux `/proc/<pid>/status` and `/proc/<pid>/stat` and requires a Linux host environment.
 - `sched mlfq` uses fixed 3-level queue quanta (`4`, `8`, FCFS) without periodic priority-boost reset; `sched priority --aging` uses a fixed default aging interval of 5 waiting ticks via the CLI.
 - The optional Web UI (`minios/webui.py`) binds locally to `127.0.0.1` for single-user interactive visualization without authentication.
-- `minios/analysis.py` is kept as a placeholder stub; offline `pandas`/`matplotlib` chart generation is implemented in root `analysis.py`.
+- Offline `pandas`/`matplotlib` chart generation lives in root `analysis.py` so the `minios/` simulator package stays strictly Python standard-library only.
