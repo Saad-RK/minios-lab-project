@@ -1,8 +1,8 @@
 # MiniOS Lab — CS 225 Operating Systems Project
 
-**MiniOS Lab** is a Python 3.10+ operating systems simulator built for CS 225. It provides an interactive shell (`minios>`) and batch script runner covering process management, CPU scheduling, synchronization primitives, Banker's algorithm deadlock avoidance, memory allocation and paging, `/proc` system probing, and benchmarking.
+**MiniOS Lab** is a Python 3.10+ operating systems simulator built for CS 225. It provides an interactive shell (`minios>`), a batch script runner, and an optional local Web UI (`--ui`) covering process management, CPU scheduling, synchronization primitives, Banker's algorithm & deadlock detection, contiguous/paged memory & TLB/page replacement, Linux `/proc` probing, and multi-seed benchmarking.
 
-> **Standard Library Rule:** All simulator modules inside `minios/` use only the Python 3.10+ standard library. Third-party packages (`pandas` and `matplotlib`) are only permitted in `minios/analysis.py`.
+> **Standard Library Rule:** All simulator modules inside `minios/` use only the Python 3.10+ standard library. Third-party packages (`pandas` and `matplotlib`) are only permitted in `analysis.py` for offline plot generation.
 
 ---
 
@@ -10,6 +10,8 @@
 
 ### Prerequisites
 - Python 3.10 or higher
+- Linux `/proc` filesystem for `probe` (M5)
+- `pandas` and `matplotlib` (only for `analysis.py`)
 
 ### Run Interactive Shell
 ```bash
@@ -21,41 +23,57 @@ python3 -m minios
 python3 -m minios --help
 python3 -m minios --script workloads/commands.txt
 python3 -m minios --seed 42
+python3 -m minios probe
+python3 -m minios --ui --port 8765
 ```
 
-- `--script <file.txt>`: Run commands non-interactively from a script file.
+- `[command ...]`: Run a single MiniOS command directly and exit (e.g., `python3 -m minios probe` or `python3 -m minios help load`).
+- `--script <file>`: Run commands non-interactively from a script file.
 - `--seed <N>`: Set a deterministic random seed.
+- `--ui` / `--port <PORT>`: Launch the optional local stdlib `http.server` Web UI dashboard (default port: `8765`).
+
+### Generate Benchmark Plots (M6)
+```bash
+python3 -m minios bench
+python3 analysis.py
+```
 
 ### Run Unit Tests
 ```bash
-python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests -v
 ```
 
 ---
 
 ## CLI Command Reference
 
-| Command | Description |
-| :--- | :--- |
-| `help` | Show available commands or help for a specific command. |
-| `load` | Load processes from a workload CSV file (e.g., `workloads/sample.csv`). |
-| `ps` | Display the current process table. |
-| `spawn` | Spawn a new process into the process table. |
-| `kill` | Terminate a process by PID. |
-| `reset` | Reset the simulator state. |
-| `exit` | Exit the MiniOS shell. |
-| `sched` | Run CPU scheduling simulations. |
-| `sync` | Run synchronization lab experiments. |
-| `bankers` | Load/inspect Banker's algorithm state and run safety checks (`workloads/bankers.txt`). |
-| `request` | Simulate a resource request using Banker's algorithm. |
-| `mem` | Inspect or configure memory state. |
-| `malloc` | Allocate a memory block. |
-| `free` | Free an allocated memory block. |
-| `pagesize` | Get or set the virtual memory page size. |
-| `pagetable` | Display the page table. |
-| `translate` | Translate a virtual address to a physical address. |
-| `probe` | Probe host Linux `/proc` metrics. |
-| `bench` | Run benchmarks and export results. |
+| Command | Usage | Description |
+| :--- | :--- | :--- |
+| `help` | `help [command]` | Show command summary or usage for one command. |
+| `exit` | `exit` | Exit the MiniOS shell. |
+| `load` | `load <file>` | Load processes from a workload CSV file (e.g., `workloads/sample.csv`). |
+| `ps` | `ps [--tree]` | Display the process table or parent-child `fork` tree. |
+| `spawn` | `spawn <name> <arrival> <burst> <priority>` | Spawn a new process into the process table. |
+| `fork` | `fork <pid>` | Fork a child process from an existing PID. |
+| `kill` | `kill <pid>` | Terminate a process by PID. |
+| `log` | `log` | Show the process state-transition log. |
+| `reset` | `reset` | Reset simulator state across modules. |
+| `sched` | `sched <algo> [quantum] [--preempt] [--aging] [--fairness] [--animate]` | Run CPU scheduling (`fcfs`, `sjf`, `srtf`, `rr`, `priority`, `mlfq`). |
+| `sync` | `sync <problem> [threads] [seconds] [--deadlock]` | Run synchronization lab experiments (`race`, `bounded-buffer`, `philosophers`, `readers-writers`). |
+| `bankers` | `bankers <file>` | Load Banker's algorithm state and run safety check (`workloads/bankers.txt`). |
+| `request` | `request <pid> <r1 r2 ...>` | Simulate a resource request via Banker's algorithm. |
+| `detect` | `detect [file]` | Detect deadlocked processes and print the wait-for graph. |
+| `mem` | `mem [init <KB>]` | Inspect or initialize contiguous memory state. |
+| `malloc` | `malloc <pid> <KB> <first\|best\|worst>` | Allocate a contiguous memory block. |
+| `free` | `free <pid>` | Free an allocated memory block and coalesce adjacent holes. |
+| `pagesize` | `pagesize [bytes]` | Get or set the virtual memory page size (power of 2). |
+| `pagetable` | `pagetable <pid> <f0 f1 ...>` | Define or display a process page table. |
+| `translate` | `translate <pid> <logical>` | Translate a logical address to physical (updates TLB). |
+| `tlb` | `tlb [reset]` | Inspect 4-entry LRU TLB hit ratio and effective access time (EAT). |
+| `pagerep` | `pagerep <fifo\|lru\|opt> <frames> <r0 r1 ...>` | Simulate page replacement and report page faults. |
+| `probe` | `probe` | Probe host Linux `/proc` metrics and export `results/probe.csv` & `results/system.txt`. |
+| `bench` | `bench [num_seeds]` | Run 50-process scheduling benchmarks (`>= 10` seeds) and export `results/bench.csv`. |
+| `ui` | `ui [port]` | Start the optional local Web UI dashboard from inside the shell. |
 
 ---
 
@@ -71,5 +89,7 @@ python3 -m unittest discover -s tests
 
 ## Known Limitations
 
-- Placeholder stubs are currently in place for simulator commands (`load`, `ps`, `spawn`, `kill`, `reset`, `sched`, `sync`, `bankers`, `request`, `mem`, `malloc`, `free`, `pagesize`, `pagetable`, `translate`, `probe`, `bench`) and `minios/analysis.py`.
-- Additional unit tests and workload scripts will be added as each module is implemented.
+- `probe` reads Linux `/proc` files (`/proc/stat`, `/proc/<pid>/stat`, `/proc/<pid>/status`) and requires a Linux host environment.
+- `sched mlfq` uses fixed 3-level queue quanta (`4`, `8`, FCFS) without periodic priority-boost reset; `sched priority --aging` uses a fixed default aging interval of 5 waiting ticks via the CLI.
+- The optional Web UI (`minios/webui.py`) binds locally to `127.0.0.1` for single-user interactive visualization without authentication.
+- `minios/analysis.py` is kept as a placeholder stub; offline `pandas`/`matplotlib` chart generation is implemented in root `analysis.py`.
