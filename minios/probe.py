@@ -110,6 +110,7 @@ def _capture_system_snapshot(out_path: Path) -> None:
 
 def _spawn_worker(group: str, nice_val: int, use_taskset: bool) -> tuple[subprocess.Popen[str], float]:
     """Launch a single CPU-bound or I/O-bound child pinned to core 0."""
+    # Lecture concept (Lecture 3, 4, 7): Child process creation with CPU affinity (taskset) & nice priority
     code = _CPU_WORKER_CODE if group == "cpu" else _IO_WORKER_CODE
     iters = str(CPU_WORK_ITERS if group == "cpu" else IO_WORK_ROUNDS)
     cmd = [sys.executable, "-c", code, str(nice_val), iters]

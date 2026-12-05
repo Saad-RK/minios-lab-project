@@ -310,6 +310,7 @@ def make_handler() -> type[BaseHTTPRequestHandler]:
             self.wfile.write(resp)
 
         def do_GET(self) -> None:  # noqa: N802
+            # Lecture concept (Bonus interactive UI): Serve HTML dashboard & M6 matplotlib PNG plots
             path_only = self.path.split("?", 1)[0]
             if path_only in ("/", "/index.html"):
                 body = _INDEX_HTML.encode("utf-8")
@@ -335,6 +336,7 @@ def make_handler() -> type[BaseHTTPRequestHandler]:
             self.send_error(HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:  # noqa: N802
+            # Lecture concept (Bonus interactive UI): Execute MiniOS shell commands & trigger M6 plot script
             if self.path == "/api/plots":
                 script = _find_analysis_script()
                 if script is None:

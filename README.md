@@ -66,7 +66,7 @@ python3 -m unittest discover -s tests -v
 | `mem` | `mem [init <KB>]` | Inspect or initialize contiguous memory state. |
 | `malloc` | `malloc <pid> <KB> <first\|best\|worst>` | Allocate a contiguous memory block. |
 | `free` | `free <pid>` | Free an allocated memory block and coalesce adjacent holes. |
-| `pagesize` | `pagesize [bytes]` | Get or set the virtual memory page size (power of 2). |
+| `pagesize` | `pagesize [bytes]` | Get or set the virtual memory page size in bytes. |
 | `pagetable` | `pagetable <pid> <f0 f1 ...>` | Define or display a process page table. |
 | `translate` | `translate <pid> <logical>` | Translate a logical address to physical (updates TLB). |
 | `tlb` | `tlb [reset]` | Inspect 4-entry LRU TLB hit ratio and effective access time (EAT). |

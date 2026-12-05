@@ -168,6 +168,7 @@ def run_bounded_buffer(threads: int = 4, seconds: float = 1.5, live: bool = True
     min_obs = 0
 
     def producer(pid: int) -> None:
+        # Lecture concept (Lecture 8-9, Ch. 5): Producer thread acquiring empty slot & mutex before buffering
         nonlocal produced_count, next_item_id, max_obs
         while not stop_event.is_set():
             if not empty.acquire(timeout=0.05):
@@ -193,6 +194,7 @@ def run_bounded_buffer(threads: int = 4, seconds: float = 1.5, live: bool = True
             time.sleep(0.03)
 
     def consumer(cid: int) -> None:
+        # Lecture concept (Lecture 8-9, Ch. 5): Consumer thread acquiring full slot & mutex before unbuffering
         nonlocal consumed_count, min_obs
         while not stop_event.is_set():
             if not full.acquire(timeout=0.05):
@@ -235,6 +237,7 @@ def run_bounded_buffer(threads: int = 4, seconds: float = 1.5, live: bool = True
 
 def _find_wait_for_cycle(waiting_for: dict[int, int], holder_of: dict[int, int], n: int) -> list[str]:
     """Trace a cycle in the philosopher -> fork -> holder wait-for graph."""
+    # Lecture concept (Lecture 10-11, Ch. 7): Wait-for graph cycle detection for deadlock identification
     visited: dict[int, int] = {}
     for start in range(n):
         if start not in waiting_for:
@@ -331,6 +334,7 @@ def run_philosophers(
         )
 
     def philosopher(idx: int) -> None:
+        # Lecture concept (Lecture 8-9, Ch. 5): Deadlock-free dining philosopher using ordered fork locks
         left = idx
         right = (idx + 1) % count
         first, second = (left, right) if left < right else (right, left)
@@ -401,6 +405,7 @@ def run_readers_writers(threads: int = 5, seconds: float = 0.8, live: bool = Tru
     start_ts = time.perf_counter()
 
     def reader(rid: int) -> None:
+        # Lecture concept (Lecture 8-9, Ch. 5): Reader thread sharing read access while yielding to waiting writers
         nonlocal read_count, active_readers, max_readers, total_reads
         while not stop_event.is_set():
             read_try.acquire()
@@ -426,6 +431,7 @@ def run_readers_writers(threads: int = 5, seconds: float = 0.8, live: bool = Tru
             time.sleep(0.02)
 
     def writer(wid: int) -> None:
+        # Lecture concept (Lecture 8-9, Ch. 5): Writer thread blocking new readers via read_try semaphore for priority
         nonlocal write_count, shared_value, total_writes
         while not stop_event.is_set():
             with wmutex:
