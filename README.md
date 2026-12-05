@@ -1,6 +1,6 @@
 # MiniOS Lab — CS 225 Operating Systems Project
 
-**MiniOS Lab** is a Python 3.10+ operating systems simulator built for CS 225. It provides an interactive shell (`minios>`), a batch script runner, and an optional local Web UI (`--ui`) covering process management, CPU scheduling, synchronization primitives, Banker's algorithm & deadlock detection, contiguous/paged memory & TLB/page replacement, Linux `/proc` probing, and multi-seed benchmarking.
+**MiniOS Lab** is a Python 3.10+ operating systems simulator built for CS 225. Launching `python3 -m minios` interactively opens the **MiniOS Web UI** (with a silver metallic startup splash) alongside the full-screen silver **Terminal App** (`minios>`), while `--tui`, `--web`, `--script`, and `--seed` provide dedicated modes across process management, CPU scheduling, synchronization primitives, Banker's algorithm & deadlock detection, contiguous/paged memory & TLB/page replacement, Linux `/proc` probing, and multi-seed benchmarking.
 
 > **Standard Library Rule:** All simulator modules inside `minios/` use only the Python 3.10+ standard library. Third-party packages (`pandas` and `matplotlib`) are only permitted in `analysis.py` for offline plot generation.
 
@@ -24,13 +24,15 @@ python3 -m minios --help
 python3 -m minios --script workloads/commands.txt
 python3 -m minios --seed 42
 python3 -m minios probe
-python3 -m minios --ui --port 8765
+python3 -m minios --tui
+python3 -m minios --web --port 8765
 ```
 
 - `[command ...]`: Run a single MiniOS command directly and exit (e.g., `python3 -m minios probe` or `python3 -m minios help load`).
 - `--script <file>`: Run commands non-interactively from a script file.
 - `--seed <N>`: Set a deterministic random seed.
-- `--ui` / `--port <PORT>`: Launch the optional local stdlib `http.server` Web UI dashboard (default port: `8765`).
+- `--tui`: Launch the terminal-only instruction-driven interactive app (no web server).
+- `--web` / `--port <PORT>`: Launch the standalone Web UI server on `http://127.0.0.1:<PORT>` (default port: `8765`).
 
 ### Generate Benchmark Plots (M6)
 ```bash
@@ -63,7 +65,7 @@ python3 -m unittest discover -s tests -v
 | `bankers` | `bankers <file>` | Load Banker's algorithm state and run safety check (`workloads/bankers.txt`). |
 | `request` | `request <pid> <r1 r2 ...>` | Simulate a resource request via Banker's algorithm. |
 | `detect` | `detect [file]` | Detect deadlocked processes and print the wait-for graph. |
-| `mem` | `mem [init <KB>]` | Inspect or initialize contiguous memory state. |
+| `mem` | `mem [--visual \| init <KB>]` | Inspect memory map (with optional RAM bar) or initialize contiguous memory state. |
 | `malloc` | `malloc <pid> <KB> <first\|best\|worst>` | Allocate a contiguous memory block. |
 | `free` | `free <pid>` | Free an allocated memory block and coalesce adjacent holes. |
 | `pagesize` | `pagesize [bytes]` | Get or set the virtual memory page size in bytes. |
@@ -73,7 +75,9 @@ python3 -m unittest discover -s tests -v
 | `pagerep` | `pagerep <fifo\|lru\|opt> <frames> <r0 r1 ...>` | Simulate page replacement and report page faults. |
 | `probe` | `probe` | Probe host Linux `/proc` metrics and export `results/probe.csv` & `results/system.txt`. |
 | `bench` | `bench [num_seeds]` | Run 50-process scheduling benchmarks (`>= 10` seeds) and export `results/bench.csv`. |
-| `ui` | `ui [port]` | Start the optional local Web UI dashboard from inside the shell. |
+| `guide` | `guide` | Show step-by-step instructions for every MiniOS module. |
+| `tui` | `tui` | Open the instruction-driven interactive terminal menu. |
+| `web` | `web [port]` | Open or serve the local stdlib Web UI dashboard. |
 
 ---
 
@@ -91,5 +95,5 @@ python3 -m unittest discover -s tests -v
 
 - `probe` reads Linux `/proc/<pid>/status` and `/proc/<pid>/stat` and requires a Linux host environment.
 - `sched mlfq` uses fixed 3-level queue quanta (`4`, `8`, FCFS) without periodic priority-boost reset; `sched priority --aging` uses a fixed default aging interval of 5 waiting ticks via the CLI.
-- The optional Web UI (`minios/webui.py`) binds locally to `127.0.0.1` for single-user interactive visualization without authentication.
+- The silver startup splash, live `--animate` bar, and alternate-screen workspace live in `minios/tui.py`, and the optional stdlib `http.server` Web UI lives in `minios/webui.py` (binding locally to `127.0.0.1` without authentication), with plain non-TTY fallbacks for `--script` mode.
 - Offline `pandas`/`matplotlib` chart generation lives in root `analysis.py` so the `minios/` simulator package stays strictly Python standard-library only.

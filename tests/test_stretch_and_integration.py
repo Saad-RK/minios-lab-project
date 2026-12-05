@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from http.server import ThreadingHTTPServer
 import io
 import json
 import tempfile
-import threading
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -16,7 +14,8 @@ from minios.memory import reset_state as reset_mem
 from minios.pcb import PCB, reset_process_table
 from minios.scheduler import run_schedule
 from minios.shell import execute_line
-from minios.webui import make_handler
+from minios.tui import format_guide, render_app_workspace, render_startup_screen, run_app
+from minios.webui import start_web_background
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -116,37 +115,70 @@ class TestStretchAndIntegration(unittest.TestCase):
         self.assertIn("faults=9", f3)
         self.assertIn("faults=10", f4)
 
-    def test_webui_http_api_smoke(self) -> None:
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler())
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+    def test_terminal_startup_guide_visual_mem_and_tui(self) -> None:
+        startup = render_startup_screen(use_color=False)
+        self.assertIn("by Saad, Javeria & Ezzah", startup)
+        self.assertIn("▄██▄  ▄██▄", startup)
+        self.assertIn("╭", startup)
+
+        workspace = render_app_workspace(use_color=False)
+        self.assertIn("Main Operating System Workspace", workspace)
+        self.assertIn("[1] Process Manager (M0)", workspace)
+
+        guide = format_guide()
+        self.assertIn("Step-by-Step User Guide", guide)
+        self.assertIn("sched rr 4 --animate", guide)
+
+        execute_line("mem init 100")
+        execute_line("malloc 1 40 first")
+        vis_out, _ = execute_line("mem --visual")
+        self.assertIn("RAM Bar:", vis_out)
+        self.assertIn("P1:40K", vis_out)
+        self.assertIn("FREE:60K", vis_out)
+
+        # Simulate separate app lifecycle: splash -> workspace -> M0 wizard + tui refresh + direct command -> quit
+        inputs = iter(["1", "a", "workloads/sample.csv", "tui", "sched fcfs", "q"])
+        captured: list[str] = []
+        rc = run_app(
+            show_startup=True,
+            use_alt_screen=False,
+            input_fn=lambda _: next(inputs),
+            output_fn=captured.append,
+        )
+        self.assertEqual(rc, 0)
+        joined = "\n".join(captured)
+        self.assertIn("by Saad, Javeria & Ezzah", joined)
+        self.assertIn("Main Operating System Workspace", joined)
+        self.assertIn("Loaded 4 processes", joined)
+        self.assertIn("AVG_WT=5.75", joined)
+
+    def test_web_ui_silver_splash_and_exec_api(self) -> None:
+        server, port = start_web_background(port=0)
         try:
             with urlopen(f"http://127.0.0.1:{port}/", timeout=2) as resp:
                 html = resp.read().decode("utf-8")
-                self.assertIn("MiniOS Lab", html)
-                self.assertIn("M5 · Ubuntu /proc Validation", html)
-                self.assertIn("M6 · Benchmark &amp; Plots", html)
+                self.assertIn("silver-logo", html)
+                self.assertIn("by Saad, Javeria &amp; Ezzah", html)
+                self.assertIn("M6 · Bench &amp; Plots", html)
 
-            req = Request(
-                f"http://127.0.0.1:{port}/api/exec",
-                data=json.dumps({"command": "help load"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urlopen(req, timeout=2) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
-                self.assertIn("Usage: load <file>", payload["output"])
-
-            if (_REPO_ROOT / "results" / "plots" / "rr_quantum_sweep.png").is_file():
-                with urlopen(f"http://127.0.0.1:{port}/plots/rr_quantum_sweep.png", timeout=2) as resp:
-                    self.assertEqual(resp.status, 200)
-                    self.assertTrue(resp.read(8).startswith(b"\x89PNG"))
+            for cmd, expected in (
+                ("load workloads/sample.csv", "Loaded 4 processes"),
+                ("tui", "disabled inside Web UI"),
+            ):
+                req = Request(
+                    f"http://127.0.0.1:{port}/api/exec",
+                    data=json.dumps({"command": cmd}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(req, timeout=2) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    self.assertIn(expected, payload["output"])
         finally:
             server.shutdown()
             server.server_close()
-            thread.join(timeout=2)
 
 
 if __name__ == "__main__":
     unittest.main()
+
