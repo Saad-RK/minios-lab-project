@@ -160,9 +160,25 @@ class TestStretchAndIntegration(unittest.TestCase):
                 self.assertIn("silver-logo", html)
                 self.assertIn("by Saad, Javeria &amp; Ezzah", html)
                 self.assertIn("M6 · Bench &amp; Plots", html)
+                self.assertIn("plotModal", html)
+                self.assertIn("m6SummaryBox", html)
+
+            with urlopen(f"http://127.0.0.1:{port}/api/plots", timeout=2) as resp:
+                plots_data = json.loads(resp.read().decode("utf-8"))
+                self.assertIsInstance(plots_data.get("plots"), list)
+
+            with urlopen(f"http://127.0.0.1:{port}/api/state", timeout=2) as resp:
+                state = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("processes", state)
+                self.assertIn("page_size", state)
+
+            with urlopen(f"http://127.0.0.1:{port}/api/m5-results", timeout=2) as resp:
+                m5_data = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("output", m5_data)
 
             for cmd, expected in (
                 ("load workloads/sample.csv", "Loaded 4 processes"),
+                ("sched fcfs --detail", "Calculation Breakdown:"),
                 ("tui", "disabled inside Web UI"),
             ):
                 req = Request(
@@ -174,6 +190,13 @@ class TestStretchAndIntegration(unittest.TestCase):
                 with urlopen(req, timeout=2) as resp:
                     payload = json.loads(resp.read().decode("utf-8"))
                     self.assertIn(expected, payload["output"])
+
+            with urlopen(f"http://127.0.0.1:{port}/api/last-schedule", timeout=2) as resp:
+                sched_json = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(sched_json["available"])
+                self.assertEqual(sched_json["rows"][0]["arrival"], 0)
+                self.assertEqual(sched_json["rows"][1]["arrival"], 1)
+                self.assertAlmostEqual(sched_json["avg_wt"], 5.75)
         finally:
             server.shutdown()
             server.server_close()

@@ -304,6 +304,9 @@ def _handle_tui_module(
         fair = _prompt_with_default("Show Jain's fairness? (y/n)", "y", input_fn).lower()
         if fair.startswith("y"):
             cmd += " --fairness"
+        detail = _prompt_with_default("Show arrival/burst calculation breakdown? (y/n)", "y", input_fn).lower()
+        if detail.startswith("y"):
+            cmd += " --detail"
         _run_cmd_and_show(cmd, output_fn)
         return
 
@@ -369,7 +372,14 @@ def _handle_tui_module(
         return
 
     if choice == "6":
-        _run_cmd_and_show("probe", output_fn)
+        output_fn("\n[M5 Linux /proc Probe]  a) 1-Core (taskset -c 0)  b) All-Cores (Stretch)  c) SCHED_BATCH (Stretch)")
+        sub = input_fn("  Choose [a-c] [a]: ").strip().lower() or "a"
+        if sub == "b":
+            _run_cmd_and_show("probe --all-cores", output_fn)
+        elif sub == "c":
+            _run_cmd_and_show("probe --sched batch", output_fn)
+        else:
+            _run_cmd_and_show("probe", output_fn)
         return
 
     if choice == "7":
