@@ -54,6 +54,15 @@ class TestM5Probe(unittest.TestCase):
 
     def test_handle_probe_rejects_extra_args(self) -> None:
         self.assertTrue(handle_probe(["extra"]).startswith("ERR ARGS:"))
+        self.assertTrue(handle_probe(["--sched", "bogus"]).startswith("ERR ARGS:"))
+
+    def test_run_probe_all_cores_stretch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir)
+            records, csv_path, _ = run_probe(results_dir=out_dir, all_cores=True, sched_policy="batch")
+            self.assertEqual(len(records), 6)
+            self.assertEqual(csv_path.name, "probe_all_cores.csv")
+            self.assertTrue(csv_path.is_file())
 
 
 if __name__ == "__main__":

@@ -20,6 +20,17 @@ IO_WORK_ROUNDS = 45
 _CPU_WORKER_CODE = """
 import os, sys
 os.nice(int(sys.argv[1]))
+policy = sys.argv[3] if len(sys.argv) > 3 else "other"
+if policy == "batch" and hasattr(os, "SCHED_BATCH"):
+    try:
+        os.sched_setscheduler(0, os.SCHED_BATCH, os.sched_param(0))
+    except PermissionError:
+        pass
+elif policy == "rr" and hasattr(os, "SCHED_RR"):
+    try:
+        os.sched_setscheduler(0, os.SCHED_RR, os.sched_param(1))
+    except PermissionError:
+        pass
 iters = int(sys.argv[2])
 acc = 0
 for i in range(iters):
@@ -32,6 +43,17 @@ sys.stdin.read(1)
 _IO_WORKER_CODE = """
 import os, sys, tempfile, time
 os.nice(int(sys.argv[1]))
+policy = sys.argv[3] if len(sys.argv) > 3 else "other"
+if policy == "batch" and hasattr(os, "SCHED_BATCH"):
+    try:
+        os.sched_setscheduler(0, os.SCHED_BATCH, os.sched_param(0))
+    except PermissionError:
+        pass
+elif policy == "rr" and hasattr(os, "SCHED_RR"):
+    try:
+        os.sched_setscheduler(0, os.SCHED_RR, os.sched_param(1))
+    except PermissionError:
+        pass
 rounds = int(sys.argv[2])
 with tempfile.NamedTemporaryFile(mode="w+b", delete=True) as f:
     payload = b"minios-io-probe-" * 64
@@ -108,12 +130,17 @@ def _capture_system_snapshot(out_path: Path) -> None:
     out_path.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
 
 
-def _spawn_worker(group: str, nice_val: int, use_taskset: bool) -> tuple[subprocess.Popen[str], float]:
-    """Launch a single CPU-bound or I/O-bound child pinned to core 0."""
-    # Lecture concept (Lecture 3, 4, 7): Child process creation with CPU affinity (taskset) & nice priority
+def _spawn_worker(
+    group: str,
+    nice_val: int,
+    use_taskset: bool,
+    sched_policy: str = "other",
+) -> tuple[subprocess.Popen[str], float]:
+    """Launch a single CPU-bound or I/O-bound child optionally pinned to core 0."""
+    # Lecture concept (Lecture 3, 4, 7): Child process creation with CPU affinity (taskset), nice & sched policy
     code = _CPU_WORKER_CODE if group == "cpu" else _IO_WORKER_CODE
     iters = str(CPU_WORK_ITERS if group == "cpu" else IO_WORK_ROUNDS)
-    cmd = [sys.executable, "-c", code, str(nice_val), iters]
+    cmd = [sys.executable, "-c", code, str(nice_val), iters, sched_policy]
     if use_taskset:
         cmd = ["taskset", "-c", "0", *cmd]
 
@@ -147,23 +174,31 @@ def _format_probe_table(records: list[ProbeRecord], csv_path: Path, sys_path: Pa
     return "\n".join(lines)
 
 
-def run_probe(results_dir: Path | None = None) -> tuple[list[ProbeRecord], Path, Path]:
+def run_probe(
+    results_dir: Path | None = None,
+    *,
+    all_cores: bool = False,
+    sched_policy: str = "other",
+) -> tuple[list[ProbeRecord], Path, Path]:
     """Execute the 6-process Linux validation experiment and write probe outputs."""
-    # Lecture concept (Lecture 3, 4, 7): Real kernel validation via taskset, nice, and /proc metrics
+    # Lecture concept (Lecture 3, 4, 7): Real kernel validation via taskset, nice, sched_setscheduler & /proc
     if sys.platform != "linux" or not Path("/proc").is_dir():
         raise OSError("Linux /proc filesystem is required for probe.")
+    if sched_policy not in ("other", "batch", "rr"):
+        raise ValueError(f"Unsupported sched policy '{sched_policy}'. Choose other, batch, or rr.")
 
     out_dir = results_dir if results_dir is not None else Path("results")
     out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = out_dir / "probe.csv"
+    csv_name = "probe_all_cores.csv" if all_cores else "probe.csv"
+    csv_path = out_dir / csv_name
     sys_path = out_dir / "system.txt"
 
-    use_taskset = shutil.which("taskset") is not None
+    use_taskset = (not all_cores) and (shutil.which("taskset") is not None)
     children: list[tuple[str, int, subprocess.Popen[str], float]] = []
 
     for group in ("cpu", "io"):
         for nice_val in NICE_LEVELS:
-            proc, start_ts = _spawn_worker(group, nice_val, use_taskset)
+            proc, start_ts = _spawn_worker(group, nice_val, use_taskset, sched_policy=sched_policy)
             children.append((group, nice_val, proc, start_ts))
 
     # Allow children to enter active CPU/IO execution before capturing ps and pstree snapshot.
@@ -261,17 +296,37 @@ def run_probe(results_dir: Path | None = None) -> tuple[list[ProbeRecord], Path,
 
 
 def handle_probe(args: list[str], *, results_dir: Path | None = None) -> str:
-    """Run the Ubuntu kernel validation experiment (`probe`)."""
+    """Run the Ubuntu kernel validation experiment (`probe [--all-cores] [--sched <other|batch|rr>]`)."""
     # Lecture concept (Lecture 3, 4, 7): Host OS kernel probe CLI command
-    if args:
-        return "ERR ARGS: Usage: probe"
+    all_cores = False
+    sched_policy = "other"
+    idx = 0
+    while idx < len(args):
+        tok = args[idx].lower()
+        if tok == "--all-cores":
+            all_cores = True
+            idx += 1
+        elif tok == "--sched":
+            if idx + 1 >= len(args):
+                return "ERR ARGS: Usage: probe [--all-cores] [--sched <other|batch|rr>]"
+            sched_policy = args[idx + 1].lower()
+            if sched_policy not in ("other", "batch", "rr"):
+                return f"ERR ARGS: Unknown sched policy '{args[idx + 1]}'. Choose other, batch, or rr."
+            idx += 2
+        else:
+            return "ERR ARGS: Usage: probe [--all-cores] [--sched <other|batch|rr>]"
 
     try:
-        records, csv_path, sys_path = run_probe(results_dir=results_dir)
+        records, csv_path, sys_path = run_probe(
+            results_dir=results_dir,
+            all_cores=all_cores,
+            sched_policy=sched_policy,
+        )
     except OSError as exc:
         return f"ERR IO: {exc}"
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         return f"ERR RUNTIME: {exc}"
 
-    return _format_probe_table(records, csv_path, sys_path)
+    mode = "all-cores" if all_cores else "1-core (taskset -c 0)"
+    return f"Probe mode={mode} sched={sched_policy}\n" + _format_probe_table(records, csv_path, sys_path)
 
