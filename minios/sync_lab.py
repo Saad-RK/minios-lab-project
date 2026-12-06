@@ -287,6 +287,7 @@ def run_philosophers(
         graph_lock = threading.Lock()
 
         def deadlocking_philosopher(idx: int) -> None:
+            # Lecture concept (Lecture 8-9, Ch. 5/7): Circular-wait deadlock triggered by left-then-right fork acquisition
             left = idx
             right = (idx + 1) % count
             forks[left].acquire()

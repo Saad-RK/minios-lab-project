@@ -78,6 +78,24 @@ class TestM0ProcessTableAndShell(unittest.TestCase):
             self.assertIsNotNone(out)
             self.assertTrue(out.startswith("ERR FORMAT:"))
 
+    def test_load_whitespace_txt_workload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            txt_file = Path(tmpdir) / "jobs.txt"
+            txt_file.write_text(
+                "# whitespace workload file\n"
+                "pid name arrival burst priority\n"
+                "1   P1   0       5     2\n"
+                "2\tP2\t1\t3\t1\n",
+                encoding="utf-8",
+            )
+            out, _ = execute_line(f"load {txt_file}")
+            self.assertEqual(out, f"Loaded 2 processes from {txt_file}.")
+            procs = get_process_table()
+            self.assertEqual([(p.name, p.arrival, p.burst, p.priority) for p in procs], [
+                ("P1", 0, 5, 2),
+                ("P2", 1, 3, 1),
+            ])
+
     def test_cli_script_and_direct_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             script = Path(tmpdir) / "cmds.txt"
@@ -102,3 +120,4 @@ class TestM0ProcessTableAndShell(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

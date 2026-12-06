@@ -89,6 +89,18 @@ class TestM1Scheduler(unittest.TestCase):
             self.assertIsNotNone(err)
             self.assertTrue(err.startswith("ERR ARGS:"), msg=f"{bad} -> {err}")
 
+    def test_sched_detail_breakdown_and_ps_timestamps(self) -> None:
+        sample = _REPO_ROOT / "workloads" / "sample.csv"
+        execute_line(f"load {sample}")
+        out, _ = execute_line("sched fcfs --detail")
+        self.assertIn("Calculation Breakdown:", out)
+        self.assertIn("5-0=5", out)
+        self.assertIn("5-5=0", out)
+
+        ps_out, _ = execute_line("ps")
+        self.assertIn("22", ps_out)
+
 
 if __name__ == "__main__":
     unittest.main()
+

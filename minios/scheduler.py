@@ -32,6 +32,10 @@ class ProcessMetrics:
     turnaround: int
     waiting: int
     response: int
+    arrival: int = 0
+    burst: int = 0
+    priority: int = 0
+    first_run: int = 0
 
 
 @dataclass
@@ -50,6 +54,20 @@ class ScheduleResult:
     switches: int
     max_wt: int = 0
     jains_fairness: float = 1.0
+
+
+_LAST_SCHEDULE: ScheduleResult | None = None
+
+
+def get_last_schedule() -> ScheduleResult | None:
+    """Return the most recent ScheduleResult produced via `handle_sched`."""
+    return _LAST_SCHEDULE
+
+
+def reset_state() -> None:
+    """Clear the cached last schedule result."""
+    global _LAST_SCHEDULE
+    _LAST_SCHEDULE = None
 
 
 def _clone_runnable(processes: list[PCB]) -> list[PCB]:
@@ -102,9 +120,10 @@ def _summarize(
     rows: list[ProcessMetrics] = []
     for proc in sorted(completed, key=lambda p: p.pid):
         ct = proc.finish if proc.finish is not None else 0
+        fr = proc.first_run if proc.first_run is not None else 0
         tat = ct - proc.arrival
         wt = tat - proc.burst
-        rt = (proc.first_run if proc.first_run is not None else 0) - proc.arrival
+        rt = fr - proc.arrival
         rows.append(
             ProcessMetrics(
                 pid=proc.pid,
@@ -113,6 +132,10 @@ def _summarize(
                 turnaround=tat,
                 waiting=wt,
                 response=rt,
+                arrival=proc.arrival,
+                burst=proc.burst,
+                priority=proc.priority,
+                first_run=fr,
             )
         )
 
@@ -347,7 +370,12 @@ def run_schedule(
     return _summarize(algo, quantum, segments, completed, tick, busy_time, switches)
 
 
-def format_schedule(result: ScheduleResult, *, include_fairness: bool = False) -> str:
+def format_schedule(
+    result: ScheduleResult,
+    *,
+    include_fairness: bool = False,
+    include_detail: bool = False,
+) -> str:
     """Format ScheduleResult into the exact CLI output specified in the manual."""
     # Lecture concept (Lecture 7, Ch. 6): Gantt chart & per-process scheduling table formatting
     gantt = " ".join(f"[{seg.start}-{seg.label}-{seg.end}]" for seg in result.segments)
@@ -364,6 +392,23 @@ def format_schedule(result: ScheduleResult, *, include_fairness: bool = False) -
     )
     if include_fairness:
         lines.append(f"MAX_WT={result.max_wt} JAINS_FAIRNESS={result.jains_fairness:.4f}")
+    if include_detail:
+        lines.append("")
+        lines.append("Calculation Breakdown:")
+        lines.append(
+            f"{'PID':<6} {'ARR':>4} {'BURST':>5} {'PRIO':>4} {'FIRST':>5} {'CT':>4} "
+            f"{'TAT (CT-ARR)':>15} {'WT (TAT-BURST)':>16} {'RT (FIRST-ARR)':>16}"
+        )
+        lines.append("-" * 84)
+        for row in result.metrics:
+            tat_expr = f"{row.completion}-{row.arrival}={row.turnaround}"
+            wt_expr = f"{row.turnaround}-{row.burst}={row.waiting}"
+            rt_expr = f"{row.first_run}-{row.arrival}={row.response}"
+            lines.append(
+                f"{row.name:<6} {row.arrival:>4} {row.burst:>5} {row.priority:>4} "
+                f"{row.first_run:>5} {row.completion:>4} "
+                f"{tat_expr:>15} {wt_expr:>16} {rt_expr:>16}"
+            )
     return "\n".join(lines)
 
 
@@ -408,13 +453,14 @@ def _animate_gantt(result: ScheduleResult, delay: float = 0.06) -> None:
 
 
 def handle_sched(args: list[str]) -> str:
-    """Run CPU scheduling simulation (`sched <algo> [quantum] [--preempt] [--aging] [--fairness] [--animate]`)."""
+    """Run CPU scheduling simulation (`sched <algo> [quantum] [--preempt] [--aging] [--fairness] [--animate] [--detail]`)."""
     # Lecture concept (Lecture 7, Ch. 6): Scheduler command parser supporting core & stretch flags
+    global _LAST_SCHEDULE
     if not args:
-        return "ERR ARGS: Usage: sched <fcfs|sjf|srtf|rr|priority|mlfq> [quantum] [--preempt] [--aging] [--fairness] [--animate]"
+        return "ERR ARGS: Usage: sched <fcfs|sjf|srtf|rr|priority|mlfq> [quantum] [--preempt] [--aging] [--fairness] [--animate] [--detail]"
 
     flags = {tok.lower() for tok in args if tok.startswith("--")}
-    valid_flags = {"--preempt", "--aging", "--fairness", "--animate"}
+    valid_flags = {"--preempt", "--aging", "--fairness", "--animate", "--detail"}
     unknown_flags = flags - valid_flags
     if unknown_flags:
         return f"ERR ARGS: Unknown flag(s): {', '.join(sorted(unknown_flags))}."
@@ -452,8 +498,19 @@ def handle_sched(args: list[str]) -> str:
         preempt="--preempt" in flags,
         aging="--aging" in flags,
     )
+    _LAST_SCHEDULE = result
+    metrics_by_pid = {m.pid: m for m in result.metrics}
+    for proc in runnable:
+        if proc.pid in metrics_by_pid:
+            proc.first_run = metrics_by_pid[proc.pid].first_run
+            proc.finish = metrics_by_pid[proc.pid].completion
+
     record_transition(runnable[0].pid, runnable[0].name, "READY", "TERMINATED", f"scheduled via {algo}")
     if "--animate" in flags:
         _animate_gantt(result)
-    return format_schedule(result, include_fairness="--fairness" in flags)
+    return format_schedule(
+        result,
+        include_fairness="--fairness" in flags,
+        include_detail="--detail" in flags,
+    )
 

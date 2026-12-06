@@ -72,52 +72,79 @@ def _parse_nonneg_int(raw: str, field: str, *, min_value: int = 0) -> int:
     return value
 
 
+def _iter_workload_rows(raw_lines: list[str]) -> list[tuple[int, dict[str, str]]]:
+    """Parse non-comment workload lines from either CSV (comma) or TXT (whitespace) format."""
+    # Lecture concept (Lecture 4, Ch. 3): Multi-format workload ingestion (.csv and .txt)
+    header_line = raw_lines[0]
+    if "," in header_line:
+        reader = csv.DictReader(raw_lines)
+        if not reader.fieldnames:
+            raise ValueError("Workload file is missing a header row.")
+        headers = [col.strip() for col in reader.fieldnames if col]
+        missing = [col for col in REQUIRED_CSV_COLUMNS if col not in set(headers)]
+        if missing:
+            raise ValueError(
+                f"Header missing required columns ({', '.join(missing)}). "
+                f"Expected: {','.join(REQUIRED_CSV_COLUMNS)}"
+            )
+        rows: list[tuple[int, dict[str, str]]] = []
+        for row_num, raw_row in enumerate(reader, start=2):
+            row = {k.strip(): (v.strip() if v is not None else "") for k, v in raw_row.items() if k}
+            if any(row.values()):
+                rows.append((row_num, row))
+        return rows
+
+    headers = [col.strip() for col in header_line.split() if col.strip()]
+    missing = [col for col in REQUIRED_CSV_COLUMNS if col not in set(headers)]
+    if missing:
+        raise ValueError(
+            f"Header missing required columns ({', '.join(missing)}). "
+            f"Expected: {','.join(REQUIRED_CSV_COLUMNS)}"
+        )
+    rows = []
+    for row_num, line in enumerate(raw_lines[1:], start=2):
+        cols = line.split()
+        if len(cols) != len(headers):
+            raise ValueError(f"Row {row_num} expected {len(headers)} columns, got {len(cols)}.")
+        rows.append((row_num, dict(zip(headers, cols))))
+    return rows
+
+
 def load_workload_csv(path: Path) -> list[PCB]:
-    """Parse a workload CSV file into validated PCB instances."""
+    """Parse a workload .csv (comma) or .txt (whitespace/comma) file into validated PCBs."""
     # Lecture concept (Lecture 4, Ch. 3): Process Control Block (PCB) creation from job workload
     if not path.is_file():
         raise FileNotFoundError(f"Workload file not found: {path}")
 
+    raw_lines = [
+        ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if not raw_lines:
+        raise ValueError("Workload file is missing a header row.")
+
     loaded: dict[int, PCB] = {}
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        if not reader.fieldnames:
-            raise ValueError("Workload CSV is missing a header row.")
+    for row_num, row in _iter_workload_rows(raw_lines):
+        pid = _parse_nonneg_int(row["pid"], f"pid (row {row_num})", min_value=1)
+        if pid in loaded:
+            raise ValueError(f"Duplicate PID {pid} at row {row_num}.")
 
-        headers = {col.strip() for col in reader.fieldnames if col}
-        missing = [col for col in REQUIRED_CSV_COLUMNS if col not in headers]
-        if missing:
-            raise ValueError(
-                f"CSV header missing required columns ({', '.join(missing)}). "
-                f"Expected: {','.join(REQUIRED_CSV_COLUMNS)}"
-            )
+        name = row["name"]
+        if not name:
+            raise ValueError(f"Process name cannot be empty at row {row_num}.")
 
-        for row_num, raw_row in enumerate(reader, start=2):
-            row = {k.strip(): (v.strip() if v is not None else "") for k, v in raw_row.items() if k}
-            if not any(row.values()):
-                continue
+        arrival = _parse_nonneg_int(row["arrival"], f"arrival (row {row_num})", min_value=0)
+        burst = _parse_nonneg_int(row["burst"], f"burst (row {row_num})", min_value=1)
+        priority = _parse_nonneg_int(row["priority"], f"priority (row {row_num})", min_value=0)
 
-            pid = _parse_nonneg_int(row["pid"], f"pid (row {row_num})", min_value=1)
-            if pid in loaded:
-                raise ValueError(f"Duplicate PID {pid} at row {row_num}.")
-
-            name = row["name"]
-            if not name:
-                raise ValueError(f"Process name cannot be empty at row {row_num}.")
-
-            arrival = _parse_nonneg_int(row["arrival"], f"arrival (row {row_num})", min_value=0)
-            burst = _parse_nonneg_int(row["burst"], f"burst (row {row_num})", min_value=1)
-            priority = _parse_nonneg_int(row["priority"], f"priority (row {row_num})", min_value=0)
-
-            loaded[pid] = PCB(
-                pid=pid,
-                name=name,
-                state="READY",
-                arrival=arrival,
-                burst=burst,
-                remaining=burst,
-                priority=priority,
-            )
+        loaded[pid] = PCB(
+            pid=pid,
+            name=name,
+            state="READY",
+            arrival=arrival,
+            burst=burst,
+            remaining=burst,
+            priority=priority,
+        )
 
     if not loaded:
         raise ValueError(f"Workload file '{path}' contains no process rows.")

@@ -58,6 +58,20 @@ class TestM3Banker(unittest.TestCase):
             self.assertIsNotNone(out)
             self.assertTrue(out.endswith("UNSAFE"), msg=out)
 
+    def test_bankers_accepts_csv_format(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv_file = Path(tmpdir) / "bankers.csv"
+            csv_file.write_text(
+                "# comma-separated Banker's state\n"
+                "available,3,3,2\n"
+                "allocation\n0,1,0\n2,0,0\n3,0,2\n2,1,1\n0,0,2\n"
+                "max\n7,5,3\n3,2,2\n9,0,2\n2,2,2\n4,3,3\n",
+                encoding="utf-8",
+            )
+            out, _ = execute_line(f"bankers {csv_file}")
+            self.assertIsNotNone(out)
+            self.assertIn("SAFE: P1,P3,P4,P0,P2", out)
+
     def test_error_handling(self) -> None:
         r0, _ = execute_line("request 0 1 0 0")
         self.assertTrue(r0.startswith("ERR STATE:"))
@@ -73,3 +87,4 @@ class TestM3Banker(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

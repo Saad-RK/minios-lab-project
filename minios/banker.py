@@ -136,7 +136,7 @@ def get_state() -> BankerState | None:
 
 
 def load_banker_state(path: Path) -> BankerState:
-    """Parse a Banker's algorithm state file (e.g., workloads/bankers.txt)."""
+    """Parse a Banker's algorithm state file (.txt whitespace or .csv comma-separated)."""
     # Lecture concept (Lecture 10-11, Ch. 7): Resource-allocation matrices (Available, Allocation, Max)
     if not path.is_file():
         raise FileNotFoundError(f"Banker's state file not found: {path}")
@@ -150,7 +150,9 @@ def load_banker_state(path: Path) -> BankerState:
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        tokens = line.split()
+        tokens = [tok for tok in line.replace(",", " ").split() if tok]
+        if not tokens:
+            continue
         head = tokens[0].lower()
 
         if head == "available":
