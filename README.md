@@ -53,16 +53,16 @@ python3 -m unittest discover -s tests -v
 | :--- | :--- | :--- |
 | `help` | `help [command]` | Show command summary or usage for one command. |
 | `exit` | `exit` | Exit the MiniOS shell. |
-| `load` | `load <file>` | Load processes from a workload CSV file (e.g., `workloads/sample.csv`). |
+| `load` | `load <file>` | Load processes from a `.csv` (comma) or `.txt` (whitespace/comma) workload file. |
 | `ps` | `ps [--tree]` | Display the process table or parent-child `fork` tree. |
 | `spawn` | `spawn <name> <arrival> <burst> <priority>` | Spawn a new process into the process table. |
 | `fork` | `fork <pid>` | Fork a child process from an existing PID. |
 | `kill` | `kill <pid>` | Terminate a process by PID. |
 | `log` | `log` | Show the process state-transition log. |
 | `reset` | `reset` | Reset simulator state across modules. |
-| `sched` | `sched <algo> [quantum] [--preempt] [--aging] [--fairness] [--animate]` | Run CPU scheduling (`fcfs`, `sjf`, `srtf`, `rr`, `priority`, `mlfq`). |
+| `sched` | `sched <algo> [quantum] [--preempt] [--aging] [--fairness] [--animate] [--detail]` | Run CPU scheduling (`fcfs`, `sjf`, `srtf`, `rr`, `priority`, `mlfq`). |
 | `sync` | `sync <problem> [threads] [seconds] [--deadlock]` | Run synchronization lab experiments (`race`, `bounded-buffer`, `philosophers`, `readers-writers`). |
-| `bankers` | `bankers <file>` | Load Banker's algorithm state and run safety check (`workloads/bankers.txt`). |
+| `bankers` | `bankers <file>` | Load Banker's state (`.txt` or `.csv`) and run safety check (`workloads/bankers.txt`). |
 | `request` | `request <pid> <r1 r2 ...>` | Simulate a resource request via Banker's algorithm. |
 | `detect` | `detect [file]` | Detect deadlocked processes and print the wait-for graph. |
 | `mem` | `mem [--visual \| init <KB>]` | Inspect memory map (with optional RAM bar) or initialize contiguous memory state. |
@@ -73,7 +73,7 @@ python3 -m unittest discover -s tests -v
 | `translate` | `translate <pid> <logical>` | Translate a logical address to physical (updates TLB). |
 | `tlb` | `tlb [reset]` | Inspect 4-entry LRU TLB hit ratio and effective access time (EAT). |
 | `pagerep` | `pagerep <fifo\|lru\|opt> <frames> <r0 r1 ...>` | Simulate page replacement and report page faults. |
-| `probe` | `probe` | Probe host Linux `/proc` metrics and export `results/probe.csv` & `results/system.txt`. |
+| `probe` | `probe [--all-cores] [--sched <other\|batch\|rr>]` | Probe host Linux `/proc` metrics and export `results/probe.csv` & `results/system.txt`. |
 | `bench` | `bench [num_seeds]` | Run 50-process scheduling benchmarks (`>= 10` seeds) and export `results/bench.csv`. |
 | `guide` | `guide` | Show step-by-step instructions for every MiniOS module. |
 | `tui` | `tui` | Open the instruction-driven interactive terminal menu. |

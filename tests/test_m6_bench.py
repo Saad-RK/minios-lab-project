@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from minios.bench import generate_workload, handle_bench, run_benchmark
@@ -70,10 +72,19 @@ class TestM6BenchAndAnalysis(unittest.TestCase):
 
                 plots_dir = out_dir / "plots"
                 plots = analysis_mod.generate_all_plots(csv_path, plots_dir)
-                self.assertEqual(len(plots), 3)
+                self.assertEqual(len(plots), 5)
                 for plot_path in plots:
                     self.assertTrue(plot_path.is_file(), msg=f"Missing plot {plot_path}")
                     self.assertGreater(plot_path.stat().st_size, 1000)
+
+                df = analysis_mod.load_bench_dataframe(csv_path)
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    analysis_mod.print_littles_law_check(df)
+                    analysis_mod.print_recommendations(df)
+                summary_txt = buf.getvalue()
+                self.assertIn("Little's Law Check", summary_txt)
+                self.assertIn("Recommended Policies by Workload", summary_txt)
 
     def test_handle_bench_arg_validation(self) -> None:
         self.assertTrue(handle_bench(["5"]).startswith("ERR ARGS:"))
